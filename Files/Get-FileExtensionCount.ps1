@@ -1,39 +1,20 @@
-function Get-FileExtensionCount {
-    <#
-    .SYNOPSIS
-    Counts the number of files with each extension in a specified directory.
+<#
+.SYNOPSIS
+Count file extensions separately for each supplied path. A blank extension means no suffix.
+.EXAMPLE
+.\Files\Get-FileExtensionCount.ps1 -Path .
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory, Position=0, ValueFromPipeline)]
+    [ValidateNotNullOrEmpty()][string]$Path,
+    [switch]$TopOnly,
+    [switch]$IncludeHidden
+)
 
-    .DESCRIPTION
-    The Get-FileExtensionCount function searches the specified path for files and counts the number of files with each extension. The results are returned sorted by count, with the most common extensions listed first.
-
-    .PARAMETER Path
-    The path to search for files. This parameter is required.
-    #>
-    [CmdletBinding()]
-    param (
-        [Parameter(
-            Mandatory,
-            ValueFromPipeline,
-            ValueFromPipelineByPropertyName)]
-        [string]$Path
-    )
-
-    BEGIN {
-        Write-Verbose "Grouping files in $Path"
-        
-    }
-
-    PROCESS {
-        $CountFiles = Get-ChildItem -Path $Path -File -Recurse |
+process {
+    Get-ChildItem -LiteralPath $Path -File -Recurse:(-not $TopOnly) -Force:$IncludeHidden -ErrorAction Stop |
         Group-Object -Property Extension -NoElement |
-        Sort-Object -Property Count -Descending
-        Write-Output $CountFiles
-
-    }
-
-    END {
-        $TotalFiles = $CountFiles | Measure-Object -Property Count -Sum
-        Write-Verbose "There are $($TotalFiles.Sum) files in this directory"
-    }
-
+        Sort-Object -Property @{Expression='Count'; Descending=$true}, Name |
+        Select-Object @{Name='Path'; Expression={$Path}}, Name, Count
 }

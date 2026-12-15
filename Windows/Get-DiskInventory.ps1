@@ -1,23 +1,31 @@
-function Get-DiskInventory {
-    [CmdletBinding()]
-    param (
-        [Parameter(Mandatory,HelpMessage="Enter a computer name to query")]
-        [Alias('Hostname')]  
-        [string]$ComputerName,
+<#
+.SYNOPSIS
+Show capacity and free space for fixed disks (3) or removable disks (2).
+.EXAMPLE
+.\Windows\Get-DiskInventory.ps1 -ComputerName server01
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Position=0, ValueFromPipeline)]
+    [Alias('Hostname')][ValidateNotNullOrEmpty()][string[]]$ComputerName = 'localhost',
+    [ValidateSet(2,3)][int]$DriveType = 3
+)
 
-        [ValidateSet(2,3)]
-        [int]$DriveType = 3
-    )
-
-    Write-Verbose "Connecting to $ComputerName"
-    Write-Verbose "Looking for drive type $DriveType"
-
-    Get-CimInstance -ClassName Win32_LogicalDisk -ComputerName $ComputernName -Filter "DriveType=$DriveType" |
-    Sort-Object -Property DeviceID |
-    Select-Object -Property DeviceID,
-      @{name='FreeSpace(MB)' ; expression={$_.FreeSpace / 1MB -as [Int]}},
-      @{name='Size(GB)' ; expression={$_.Size / 1gb -as [Int]}},
-      @{name='%Free' ; expression={$_.FreeSpace / $_.Size * 100 -as [Int]}}
-    
-    Write-Verbose "Finished running command"
+process {
+    foreach ($target in $ComputerName) {
+        $query = @{ClassName='Win32_LogicalDisk'; Filter="DriveType=$DriveType"; ErrorAction='Stop'}
+        if ($target -notin 'localhost','.') { $query.ComputerName = $target }
+        Get-CimInstance @query | Sort-Object DeviceID | ForEach-Object {
+            [pscustomobject]@{
+                ComputerName = $_.SystemName
+                DeviceID = $_.DeviceID
+                DriveType = $_.DriveType
+                SizeGiB = if ($null -ne $_.Size) { [math]::Round($_.Size / 1GB, 2) } else { $null }
+                FreeGiB = if ($null -ne $_.FreeSpace) { [math]::Round($_.FreeSpace / 1GB, 2) } else { $null }
+                PercentFree = if ($_.Size -gt 0 -and $null -ne $_.FreeSpace) {
+                    [math]::Round(100.0 * $_.FreeSpace / $_.Size, 2)
+                } else { $null }
+            }
+        }
+    }
 }

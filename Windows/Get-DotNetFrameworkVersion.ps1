@@ -1,21 +1,24 @@
-function Get-DotNetFrameworkVersion {
-    [CmdletBinding()]
-    param (
-        [parameter()]
-        [string]$RegistryKey = 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\'
-    )
+<#
+.SYNOPSIS
+Show registered .NET Framework versions, profiles and release numbers on Windows.
+.EXAMPLE
+.\Windows\Get-DotNetFrameworkVersion.ps1
+#>
+[CmdletBinding()]
+param(
+    [ValidateNotNullOrEmpty()][string]$RegistryKey = 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP'
+)
 
-    # Get the version of the .NET Framework installed on the system
-    $DotNetVersions = Get-ChildItem $RegistryKey -Recurse |
-        Get-ItemProperty -Name Version -ea 0 |
-        Where-Object {$_.PSChildName -match '^(?!S)\p{L}'} |
-        Select-Object -Property PSChildName, Version
-
-    # Return the version information
-    if ($DotNetVersions) {
-        return $DotNetVersions
+Get-ChildItem -LiteralPath $RegistryKey -Recurse -ErrorAction Stop |
+    Where-Object { $_.PSChildName -match '^(v\d|Client$|Full$)' } |
+    ForEach-Object {
+        $entry = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction Stop
+        if ($entry.Version -and $entry.Install -ne 0) {
+            [pscustomobject]@{
+                Profile = $_.PSChildName
+                Version = $entry.Version
+                Release = $entry.Release
+                RegistryPath = $_.Name
+            }
+        }
     }
-    else {
-        return "No .NET Framework versions were found"
-    }
-}

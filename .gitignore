@@ -77,3 +77,25 @@ $RECYCLE.BIN/
 # Ignore secrets/config
 secrets.json
 credentials.ps1
+# Local configuration and sensitive material
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.pem
+*.key
+*.kubeconfig
+*.credentials.*
+*.secret.*
+*.token
+*.clixml
+*.publishsettings
+
+# Local diagnostic output
+NodeDiag*/
+*.blg
+*.evtx
+*.etl
+*.dmp
+TestResults/

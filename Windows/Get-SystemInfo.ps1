@@ -1,52 +1,54 @@
-function Get-SysInfo {
-    [CmdletBinding()]
-    param (
-        [Parameter(ValueFromPipeline,
-                  ParameterSetName = 'ComputerNames',
-                  HelpMessage = 'List of computer names separated by commas.')]
-        [alias('Host')]
-        [string[]]$ComputerName = 'localhost'
-    )
-    
-    foreach ($Comp in $ComputerName) {
-        $OS = Get-CimInstance -ClassName Win32_OperatingSystem -ComputerName $Comp
-        $Sys = Get-CimInstance -ClassName Win32_ComputerSystem -ComputerName $Comp
-        $Proc = Get-CimInstance -ClassName Win32_Processor -ComputerName $Comp
-        $Page = Get-CimInstance -ClassName Win32_PageFileUsage -ComputerName $Comp
+<#
+.SYNOPSIS
+Return one CIM operating system, hardware and processor summary per Windows computer.
+.EXAMPLE
+'server01','server02' | .\Windows\Get-SystemInfo.ps1
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Position=0, ValueFromPipeline)]
+    [Alias('Host')][ValidateNotNullOrEmpty()][string[]]$ComputerName = 'localhost'
+)
 
-        $Properties = [Ordered]@{
-                        'Date' = Get-Date;
-                        'Computer' = $Comp;
-                        'Domain' = $Sys.Domain;
-                        'IsVirtual' = ($Sys.Model).contains('Virtual');
-                        'Vendor' = $OS.Manufacturer;
-                        'OS' = $OS.Caption;
-                        'Version' = $OS.Version;
-                        'OSArchitecture' = $OS.OSArchitecture;
-                        'SerialNumber' = $OS.SerialNumber;
-                        'BuildNumber' = $OS.BuildNumber;
-                        'SystemDrive' = $OS.SystemDrive;
-                        'SystemDevice' = $OS.SystemDevice;
-                        'BootDevice' = $OS.BootDevice;
-                        'WindowsDirectory' = $OS.WindowsDirectory
-                        'InstallDate' = $OS.InstallDate;
-                        'HostName' = $OS.CSName;
-                        'RegisteredUser' = $OS.RegisteredUser;
-                        'NumberOfUsers' = $OS.NumberOfUsers;
-                        'LastBootUpTime' = $OS.LastBootUpTime;
-                        'CPU' = $Proc.Name;
-                        'NumberOfCores' = $Proc.NumberOfCores;
-                        'NumberOfEnabledCores' = $Proc.NumberOfEnabledCore;
-                        'NumberOfLogicalProcessors' = $Proc.NumberOfLogicalProcessors;
-                        'ThreadCount' = $Proc.ThreadCount;
-                        'TotalMemory(GB)' = "{0:N2}" -f ($OS.TotalVisibleMemorySize / 1MB);
-                        'FreeMemory(GB)' = "{0:N2}" -f ($OS.FreePhysicalMemory / 1MB) ;
-                        'TotalVirtualMemory(GB)' = "{0:N2}" -f ($OS.TotalVirtualMemorySize / 1MB);
-                        'FreeVirtualMemory(GB)' = "{0:N2}" -f ($OS.FreeVirtualMemory / 1MB);
-                        'PageFileLocation' = $Page.Name;
-                        'PageFileSize(GB)' = "{0:N2}" -f $Page.AllocatedBaseSize / 1KB
-        } 
-        $Obj = New-Object -TypeName psobject -Property $Properties 
-        Write-Output $Obj
+process {
+    foreach ($target in $ComputerName) {
+        $query = @{ErrorAction='Stop'}
+        if ($target -notin 'localhost','.') { $query.ComputerName = $target }
+        $os = Get-CimInstance -ClassName Win32_OperatingSystem @query
+        $system = Get-CimInstance -ClassName Win32_ComputerSystem @query
+        $cpu = @(Get-CimInstance -ClassName Win32_Processor @query)
+        $page = @(Get-CimInstance -ClassName Win32_PageFileUsage @query)
+        [pscustomobject]@{
+            ComputerName = $os.CSName
+            Domain = $system.Domain
+            Manufacturer = $system.Manufacturer
+            Model = $system.Model
+            HypervisorPresent = $system.HypervisorPresent
+            OS = $os.Caption
+            SystemDevice = $os.SystemDevice
+            SystemDirectory = $os.SystemDirectory
+            Users = $os.NumberOfUsers
+            Version = $os.Version
+            Architecture = $os.OSArchitecture
+            BuildNumber = $os.BuildNumber
+            SystemDrive = $os.SystemDrive
+            BootDevice = $os.BootDevice
+            WindowsDirectory = $os.WindowsDirectory
+            InstallDate = $os.InstallDate
+            LastBootUpTime = $os.LastBootUpTime
+            Processes = $os.NumberOfProcesses
+            CPU = ($cpu.Name | Sort-Object -Unique) -join ', '
+            CPUManufacturer = ($cpu.Manufacturer | Sort-Object -Unique) -join ', '
+            CPUDescription = ($cpu.Description | Sort-Object -Unique) -join ', '
+            ProcessorSockets = $cpu.Count
+            Cores = ($cpu | Measure-Object NumberOfCores -Sum).Sum
+            LogicalProcessors = $system.NumberOfLogicalProcessors
+            TotalMemoryGiB = [math]::Round($os.TotalVisibleMemorySize / 1MB, 2)
+            FreeMemoryGiB = [math]::Round($os.FreePhysicalMemory / 1MB, 2)
+            TotalVirtualMemoryGiB = [math]::Round($os.TotalVirtualMemorySize / 1MB, 2)
+            FreeVirtualMemoryGiB = [math]::Round($os.FreeVirtualMemory / 1MB, 2)
+            PageFiles = $page.Name -join ', '
+            PageFileGiB = [math]::Round(($page | Measure-Object AllocatedBaseSize -Sum).Sum / 1KB, 2)
+        }
     }
 }

@@ -1,24 +1,20 @@
-function Get-FileInfo {
-    <#
-    .SYNOPSIS
-    Retrieves file information from a specified search path and exports it to a CSV file.
+<#
+.SYNOPSIS
+List files with numeric sizes and dates. Includes subfolders unless -TopOnly is used.
+.EXAMPLE
+.\Files\Get-FileInventory.ps1 . | Sort-Object Bytes -Descending | Select-Object -First 10
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory, Position=0, ValueFromPipeline)]
+    [Alias('SearchPath')][ValidateNotNullOrEmpty()][string]$Path,
+    [switch]$TopOnly,
+    [switch]$IncludeHidden
+)
 
-    .DESCRIPTION
-    The Get-FileInfo function searches the specified search path for files and retrieves their directory, name, and last write time. The retrieved information is then exported to a CSV file at the specified destination path.
-
-    .PARAMETER SearchPath
-    The path to search for files.
-
-    .PARAMETER DestinationPath
-    The path to save the CSV file.
-    #>
-    [CmdletBinding()]
-    param (
-        $SearchPath = (Read-Host "Enter the search path"),
-        $DestinationPath = (Read-Host "Enter the destination path")
-    )
-
-    Get-ChildItem -Path $SearchPath -Recurse -File |
-    Select-Object -Property Directory, Name, LastWriteTime |
-    Export-Csv -Path "$DestinationPath\Result.csv"
+process {
+    Get-ChildItem -LiteralPath $Path -File -Recurse:(-not $TopOnly) -Force:$IncludeHidden -ErrorAction Stop |
+        Select-Object FullName, DirectoryName, Name, Extension, LastWriteTime,
+            @{Name='Bytes'; Expression={$_.Length}},
+            @{Name='SizeKiB'; Expression={[math]::Round($_.Length / 1KB, 2)}}
 }
