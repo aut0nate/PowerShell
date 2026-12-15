@@ -8,6 +8,7 @@ Compares relative paths and file contents, including hidden files and subfolders
 Prompts for missing paths. On Windows, press Enter at a prompt to browse.
 The local link works once. Keep the browser tab open until you finish reviewing.
 The default view is read-only. In merge mode leave PowerShell open until you finish.
+Ignore File hides a relative path for this comparison. Restore it under Ignored Files.
 Download the printable Change Report before closing the tab to keep a record of saves.
 Treat the view as sensitive. Filtering does not redact the data sent to the browser.
 .PARAMETER LeftPath
@@ -677,6 +678,16 @@ aside { border-right:1px solid var(--rule); background:var(--paper) }
 .filters input,.filters select { min-width:0; width:100% }
 .filters select { font-weight:600 }
 #list,#diff { overflow:auto; flex:1 }
+#ignoredTools { padding:10px 12px; border-top:1px solid var(--rule); justify-content:space-between; gap:4px }
+#ignoredTools[hidden] { display:none }
+#ignoredTools button { background:transparent; border:0; padding:5px; color:var(--teal); font-weight:600; font-size:13px }
+#ignoredTools button:hover { text-decoration:underline }
+#ignoredTools:not([hidden]) + #changes { margin-top:0 }
+#ignoredList { margin:16px 0; padding:0; max-height:50vh; overflow:auto; border-top:1px solid var(--rule) }
+#ignoredList li { padding:9px 0; border-bottom:1px solid var(--rule); justify-content:space-between }
+#ignoredList span { font:13px/1.5 var(--font); overflow-wrap:anywhere }
+#ignoredDialog button { color:var(--teal); background:var(--paper); font-weight:600 }
+#ignoredDialog button:hover { background:var(--rule) }
 #changes { margin:12px; padding:9px 12px; color:var(--teal); background:transparent; border:1px solid var(--teal);
   font-weight:600; border-radius:5px }
 #changes:hover:enabled { background:var(--rule) }
@@ -714,6 +725,7 @@ aside { border-right:1px solid var(--rule); background:var(--paper) }
 .nav { white-space:nowrap; gap:5px }
 #position { color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums; margin-right:6px }
 .nav button { padding:1px 11px; font-size:20px }
+.nav #ignoreFile { font-size:13px; padding:7px 10px; margin-right:5px; font-weight:600 }
 .split { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
 .editable .split { grid-template-columns:minmax(0,1fr) 48px minmax(0,1fr) }
 .editable .source:last-child { grid-column:3 }
@@ -783,7 +795,9 @@ html.dark {
 .dark article:has(#release.different) .version { color:#ff8389 }
 .dark #release.unknown { background:#283940; color:#c5d7de }
 @media (max-width:1120px) {
-  .toolbar { flex-wrap:wrap; gap:7px }
+  .toolbar { gap:7px; padding:12px }
+  .toolbar .nav { margin-left:auto }
+  .nav button,#copyAll,.nav #ignoreFile { padding-inline:8px }
   .source .row { flex-wrap:wrap; gap:6px }
   header { padding:12px; gap:9px }
   header span { display:none }
@@ -796,6 +810,13 @@ html.dark {
   .cell { font-size:12px }
   .line { padding:0 6px; min-width:3em }
   .toolbar,.source { padding:12px }
+}
+@media (max-width:925px) {
+  .toolbar { flex-wrap:wrap }
+  #title { flex:1 1 50% }
+}
+@media (min-width:926px) {
+  #title { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 }
 </style>
 </head>
@@ -816,6 +837,10 @@ html.dark {
       <input id="query" type="search" placeholder="Find a File or Folder" aria-label="Find a File or Folder" autocomplete="off">
     </div>
     <nav id="list" aria-label="Files with differences"></nav>
+    <div id="ignoredTools" class="row" hidden>
+      <button id="manageIgnored" aria-haspopup="dialog">Ignored Files</button>
+      <button id="undoIgnore" title="Restore the last ignored file">Undo</button>
+    </div>
     <button id="changes" hidden disabled title="Available after the first successful save">Change Report (0)</button>
   </aside>
   <article>
@@ -825,6 +850,7 @@ html.dark {
       <span id="release"></span>
       <button id="copyAll" hidden></button>
       <div class="nav">
+        <button id="ignoreFile" title="Hide this file for this comparison only">Ignore File</button>
         <span id="position" aria-live="polite"></span>
         <button id="prev" title="Previous file (up arrow)" aria-label="Previous file">&uarr;</button>
         <button id="next" title="Next file (down arrow)" aria-label="Next file">&darr;</button>
@@ -847,6 +873,15 @@ html.dark {
   <span id="summary"></span>
   <span id="sessionInfo">Local snapshot &middot; Run the script again to refresh</span>
 </footer>
+<dialog id="ignoredDialog" aria-labelledby="ignoredTitle">
+  <h2 id="ignoredTitle">Ignored Files</h2>
+  <p>These files are hidden for this comparison only. Restored files follow your current filters.</p>
+  <ul id="ignoredList"></ul>
+  <div class="row">
+    <button id="closeIgnored" autofocus>Close</button>
+    <button id="restoreAll">Restore All</button>
+  </div>
+</dialog>
 <dialog id="review" aria-labelledby="question">
   <h2 id="question"></h2>
   <div id="destination" class="path"></div>
@@ -912,6 +947,46 @@ const guid = new RegExp(report.guid,'gi'), hash = new RegExp(report.hash,'gi');
 const reveal = el('reveal'), statusFilter = el('status'), query = el('query');
 const list = el('list'), diff = el('diff');
 let visible = [], selected;
+// Keep manual choices separate from identifier filtering and the fixed PowerShell file indices.
+const ignoredFiles = new Set();
+const ignoredDialog = el('ignoredDialog');
+el('ignoreFile').onclick = ()=>{
+  if (!selected) return;
+  const index = visible.indexOf(selected);
+  ignoredFiles.add(selected);
+  refresh(index);
+  if (!selected) el('undoIgnore').focus();
+};
+
+function restoreFile(file) {
+  ignoredFiles.delete(file);
+  selected = file;
+  refresh();
+}
+
+el('undoIgnore').onclick = ()=>restoreFile([...ignoredFiles].pop());
+el('manageIgnored').onclick = ()=>{
+  const items = el('ignoredList');
+  items.replaceChildren();
+  for (const file of ignoredFiles) {
+    const row = node('li','row');
+    const restore = node('button','','Restore');
+    restore.setAttribute('aria-label','Restore '+file.Path);
+    restore.onclick = ()=>{
+      ignoredDialog.close();
+      restoreFile(file);
+    };
+    row.append(node('span','',file.Path),restore);
+    items.append(row);
+  }
+  ignoredDialog.showModal();
+};
+el('closeIgnored').onclick = ()=>ignoredDialog.close();
+el('restoreAll').onclick = ()=>{
+  ignoredDialog.close();
+  ignoredFiles.clear();
+  refresh();
+};
 let editing = Boolean(report.session);
 const review = el('review');
 const saves = [];
@@ -1351,6 +1426,7 @@ function show(index, move=false) {
   const previous = list.querySelector('[aria-current]');
   if (previous) previous.removeAttribute('aria-current');
   selected = file;
+  el('ignoreFile').disabled = !file;
   document.querySelector('article').classList.toggle('editable',Boolean(editing && file && file.Status==='Changed' && !file.Note));
   diff.replaceChildren();
   diff.scrollTop = 0;
@@ -1358,6 +1434,7 @@ function show(index, move=false) {
   el('next').disabled = index+1>=visible.length;
   el('position').textContent = file ? (index+1)+' / '+visible.length : '';
   el('title').textContent = file ? file.Path : 'Folder Comparison';
+  el('title').title = file ? file.Path : '';
   el('left').textContent = fullPath(report.left,file);
   el('right').textContent = fullPath(report.right,file);
   const size = n => n==null ? '' : n.toLocaleString('en-GB')+(n===1?' byte':' bytes');
@@ -1365,6 +1442,11 @@ function show(index, move=false) {
   el('rightSize').textContent = file ? size(file.RightBytes) : '';
   if (!file) {
     const filtered = query.value || statusFilter.value;
+    if (ignoredFiles.size) {
+      message(diff,filtered ? 'No Matching Files' : 'No Files Left to Review',
+        (filtered ? 'Change the filter or search, or open ' : 'Open ')+'Ignored Files to restore hidden files.');
+      return;
+    }
     const hidden = report.files.some(f=>!f.matched && f.Ignored) && !reveal.checked;
     message(diff, filtered ? 'No Matching Files' : 'No Differences to Show',
       filtered ? 'Change the filter or search.' : hidden ? 'Select Show Hashes and GUIDs to review filtered changes.' : 'The compared files match.');
@@ -1387,13 +1469,16 @@ function show(index, move=false) {
 }
 
 function refresh(fallback=0) {
-  const available = report.files.filter(f=>!f.matched && (reveal.checked || !f.Ignored));
+  const remaining = report.files.filter(f=>!f.matched && !ignoredFiles.has(f));
+  const available = remaining.filter(f=>reveal.checked || !f.Ignored);
+  el('ignoredTools').hidden = !ignoredFiles.size;
+  el('manageIgnored').textContent = 'Ignored Files ('+ignoredFiles.size+')';
   const term = query.value.trim().toLowerCase();
   const filter = statusFilter.value;
   statusFilter.replaceChildren();
   for (const key of ['','Changed','Added','Removed','Skipped','Error']) {
     const count = key ? available.filter(f=>f.Status===key).length : available.length;
-    if (count || !key) statusFilter.add(new Option((key||'All Differences')+' ('+count+')',key));
+    if (count || !key || key===filter) statusFilter.add(new Option((key||'All Differences')+' ('+count+')',key));
   }
   if ([...statusFilter.options].some(o=>o.value===filter)) statusFilter.value=filter;
   visible = available.filter(f=>(!statusFilter.value || f.Status===statusFilter.value) && f.Path.toLowerCase().includes(term));
@@ -1408,8 +1493,8 @@ function refresh(fallback=0) {
     fragment.append(button);
   });
   list.replaceChildren(fragment);
-  const hidden = report.files.filter(f=>!f.matched && f.Ignored && !reveal.checked).length;
-  const issues = report.files.filter(f=>f.Status==='Skipped' || f.Status==='Error').length;
+  const hidden = remaining.length-available.length;
+  const issues = remaining.filter(f=>f.Status==='Skipped' || f.Status==='Error').length;
   el('summary').textContent = report.total+' paths compared  \u00b7  '+hidden+' filtered by identifier'+
       (issues ? '  \u00b7  '+issues+' skipped or unreadable' : '');
   const index = visible.indexOf(selected);
@@ -1424,7 +1509,7 @@ el('prev').onclick = ()=>step(-1);
 el('next').onclick = ()=>step(1);
 query.oninput = statusFilter.onchange = reveal.onchange = ()=>refresh();
 document.addEventListener('keydown',event=>{
-  if (review.open || el('export').open || event.target.matches('input,select') || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (document.querySelector('dialog[open]') || event.target.matches('input,select') || event.altKey || event.ctrlKey || event.metaKey) return;
   if (event.key==='ArrowUp' || event.key==='ArrowDown') {
     event.preventDefault();
     step(event.key==='ArrowUp' ? -1 : 1);

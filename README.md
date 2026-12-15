@@ -126,6 +126,9 @@ You can also supply either or both paths.
 2. Review the original on the left and the new version on the right. Only changed lines appear. The line numbers refer to the source files. For binary uploads, the view reports changes in content even when the sizes match.
 3. Tick **Show Hashes and GUIDs** to check hidden changes. The filter masks hyphenated GUIDs and whole hexadecimal values of 32, 40, 56, 64, 96 or 128 characters in text. These can include genuine settings. Filenames, additions and removals stay visible.
 4. Check the full paths above both previews. **Dark Mode** starts with your system preference. Click an image to toggle between fitting the pane and its actual size.
+5. Select **Ignore File** to hide the selected path and move to the next difference. **Undo** brings back the last ignored file. Open **Ignored Files** below the list to restore a specific file or **Restore All**.
+
+Ignoring a file applies only to this comparison, in both read-only and merge modes. Other files with the same name in different subfolders stay visible. Changing filters keeps ignored files hidden. Starting a fresh comparison clears the list. Ignoring a file leaves both folders and any confirmed saves in the report unchanged.
 
 For MSM folders, the script checks the file version of `bin\MarvalSoftware.ServiceDesk.dll` under each tree. Hover over a version to see its source. **MSM Versions Match** means the detected Service Desk file versions agree. Missing, unreadable or conflicting evidence gives **MSM Version Unverified**. Check the other components and settings separately.
 
