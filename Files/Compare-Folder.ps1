@@ -659,7 +659,8 @@ header span { color:#b9d3d2; font-size:13px; border-left:1px solid #557076; padd
 #themeLabel { margin-left:6px }
 .version { color:var(--muted); font-size:12px; font-weight:600; cursor:help }
 #release { padding:3px 9px; border-radius:4px; color:#26604a; background:#def2e6; white-space:nowrap; font-weight:600; font-size:12px }
-#release.different { background:#ffe0db; color:#8d2a15 }
+#release.different { background:#c41620; color:#fff }
+article:has(#release.different) .version { color:#b5121b }
 #release.unknown { background:#e7ecee; color:#4f5b60 }
 .picture { min-width:0; margin:0; text-align:center; padding:16px; border-right:1px solid var(--rule) }
 .canvas { padding:12px; display:grid; place-items:center; overflow:auto; min-height:270px;
@@ -777,7 +778,9 @@ html.dark {
 .dark .copy:hover:enabled { background:#335953 }
 .dark .Changed { background:#263e5e; color:#bad7ff }
 .dark .Added,.dark #release { background:#215247; color:#a2eed3 }
-.dark .Removed,.dark .Error,.dark #release.different { background:#5a322d; color:#ffc0b6 }
+.dark .Removed,.dark .Error { background:#5a322d; color:#ffc0b6 }
+.dark #release.different { background:#d01b25; color:#fff; outline:1px solid #ff737a }
+.dark article:has(#release.different) .version { color:#ff8389 }
 .dark #release.unknown { background:#283940; color:#c5d7de }
 @media (max-width:1120px) {
   .toolbar { flex-wrap:wrap; gap:7px }
