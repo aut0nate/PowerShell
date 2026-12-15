@@ -100,7 +100,7 @@ Choose an existing private folder outside the repository. Replace `C:\Reports` w
 
 ### Files and storage
 
-- [Compare-Folder](Files/Compare-Folder.ps1) shows changed lines and added or removed files in a read-only browser view.
+- [Compare-Folder](Files/Compare-Folder.ps1) compares text and images side by side. The default view is read-only. Use `-AllowMerge` to copy individual lines from Original to New.
 - [Get-DirectorySize](Files/Get-DirectorySize.ps1) measures a folder and counts its contents. Add `-Recurse` to include subfolders.
 - [Get-FileInventory](Files/Get-FileInventory.ps1) lists paths, sizes and modification dates.
 - [Get-FileExtensionCount](Files/Get-FileExtensionCount.ps1) counts files by extension.
@@ -108,7 +108,7 @@ Choose an existing private folder outside the repository. Replace `C:\Reports` w
 All four accept literal paths. The comparison includes hidden files. The other three skip hidden items unless you use `-IncludeHidden`. The inventory and extension tools include subfolders by default. Use `-TopOnly` to limit either to the specified folder.
 
 <details>
-<summary>Compare two folders and review configuration changes and uploads</summary>
+<summary>Compare Two Folders and Review Configuration Changes and Uploads</summary>
 
 Run the script in Windows PowerShell 5.1 or PowerShell 7. Enter the original folder first and the new folder second. In a standard Windows desktop PowerShell session, press Enter at either prompt to choose a folder.
 
@@ -124,17 +124,40 @@ You can also supply either or both paths.
 
 1. In a modern browser such as Edge or Chrome, search by filename or subfolder, or filter by change. Use the up and down arrows to move between files.
 2. Review the original on the left and the new version on the right. Only changed lines appear. The line numbers refer to the source files. For binary uploads, the view reports changes in content even when the sizes match.
-3. Tick **Show hashes and GUIDs** to check hidden changes. The filter masks hyphenated GUIDs and whole hexadecimal values of 32, 40, 56, 64, 96 or 128 characters in text. These can include genuine settings. Filenames, additions and removals stay visible.
+3. Tick **Show Hashes and GUIDs** to check hidden changes. The filter masks hyphenated GUIDs and whole hexadecimal values of 32, 40, 56, 64, 96 or 128 characters in text. These can include genuine settings. Filenames, additions and removals stay visible.
+4. Check the full paths above both previews. **Dark Mode** starts with your system preference. Click an image to toggle between fitting the pane and its actual size.
+
+For MSM folders, the script checks the file version of `bin\MarvalSoftware.ServiceDesk.dll` under each tree. Hover over a version to see its source. **MSM Versions Match** means the detected Service Desk file versions agree. Missing, unreadable or conflicting evidence gives **MSM Version Unverified**. Check the other components and settings separately.
 
 The comparison matches exact relative paths, including case. A rename appears as a removal and an addition. It ignores timestamps and empty folders. Check **Skipped** and **Error** for links and unreadable files.
 
-The script compares UTF-8 and byte-order-marked UTF-16 as text up to 2 MiB per file. It ignores line ending and encoding differences in that text. On very long lines, an ellipsis marks omitted matching text. Larger files and binary uploads use a byte comparison. Changed files remain listed after the combined 32 MiB preview limit.
+The script compares UTF-8 and byte-order-marked UTF-16 as text up to 2 MiB per file. It ignores line ending and encoding differences in that text. On very long lines, an ellipsis marks omitted matching text. Larger files and binary uploads use a byte comparison. The text preview budget is 32 MiB in total. Image previews support browser-readable PNG, JPEG, GIF, WebP, BMP, ICO, AVIF and SVG files up to 8 MiB each and 24 MiB in total. Files beyond the preview limits still appear when changed.
 
-**Keep the tab private.** The script sends the page once to a browser on this PC and saves no report. The page contains full text for previewed files, including filtered values and possible secrets. Close the tab when finished. Run the script again for a fresh comparison.
+**Keep the tab private.** The script sends the page once to a browser on this PC and saves no report. The page contains previewed images and full text for previewed files, including filtered values and possible secrets. Close the tab when finished. Run the script again for a fresh comparison.
 
 - `-NoOpen` prints a local link for you to open within two minutes.
 - `-WhatIf` compares the folders and returns counts without opening the view.
 - `-AsObject` returns file details without text or a browser. Identifier-only changes have `Ignored` set to `True`.
+
+</details>
+
+<details>
+<summary>Copy One Line From Original to New</summary>
+
+Try this on two separate test copies first. Saving changes the file at the **New** path immediately. If an application uses that file, check the setting and the impact before saving.
+
+```powershell
+.\Files\Compare-Folder.ps1 -AllowMerge
+```
+
+1. Choose Original first and New second. Leave PowerShell open. You can also pass `-LeftPath` and `-RightPath`.
+2. Select the right arrow beside a line in a changed text file. A missing line is inserted. A paired line replaces the destination line. The review shows the full source line, including any identifiers hidden in the comparison.
+3. Check the destination path and the insert or replace prompt. Select **Cancel** to leave the file alone or **Back Up and Save** to apply just that line. The list updates after each save.
+4. Keep the backup path shown in the page and PowerShell. Select **Finish Editing** when done. Editing closes after 15 minutes without a save request.
+
+Each save creates a separate copy of the previous file under `%LOCALAPPDATA%\Compare-Folder\Backups`. Use `-BackupDirectory 'D:\PrivateBackups'` to select an existing private folder outside both trees on the same drive as New. Backups may contain secrets. To undo a change, check the recorded path and restore the corresponding backup to the original **New** filename. Restoring a whole backup also reverses subsequent edits to that file.
+
+The script rechecks both files before saving and preserves the destination encoding and line endings. It checks XML syntax and duplicate `<add key="...">` entries in `.config` and `.xml` files. These checks cannot tell whether a setting is right for the application. Images, one-sided files and files without text previews remain read-only. The script never copies from New to Original.
 
 </details>
 

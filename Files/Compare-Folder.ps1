@@ -2,11 +2,12 @@
 
 <#
 .SYNOPSIS
-Compare the files in two folders in a read-only, side-by-side browser view.
+Compare two folders side by side. Optionally copy a line from Original to New.
 .DESCRIPTION
 Compares relative paths and file contents, including hidden files and subfolders.
 Prompts for missing paths. On Windows, press Enter at a prompt to browse.
 The local link works once. Keep the browser tab open until you finish reviewing.
+The default view is read-only. In merge mode leave PowerShell open until you finish.
 Treat the view as sensitive. Filtering does not redact the data sent to the browser.
 .PARAMETER LeftPath
 Original folder. Accepts a literal path.
@@ -14,18 +15,28 @@ Original folder. Accepts a literal path.
 New folder. Accepts a literal path.
 .PARAMETER NoOpen
 Print the local link and wait for you to open it on this PC.
+.PARAMETER AllowMerge
+Allow individual lines to be copied from Original to existing text files in New
+after review and confirmation. Each save makes a separate backup.
+.PARAMETER BackupDirectory
+Existing private folder outside both trees, on the same drive as New.
+Defaults to Compare-Folder\Backups under the user's local application data.
 .PARAMETER AsObject
 Return file details without opening a browser. Includes filtered changes marked Ignored.
 .EXAMPLE
 .\Files\Compare-Folder.ps1
 .EXAMPLE
 .\Files\Compare-Folder.ps1 -LeftPath 'C:\Original' -RightPath 'C:\New'
+.EXAMPLE
+.\Files\Compare-Folder.ps1 -AllowMerge
 #>
 [CmdletBinding(SupportsShouldProcess, DefaultParameterSetName='Browser')]
 param(
     [Parameter(Position=0)][string]$LeftPath,
     [Parameter(Position=1)][string]$RightPath,
     [Parameter(ParameterSetName='Browser')][switch]$NoOpen,
+    [Parameter(ParameterSetName='Browser')][switch]$AllowMerge,
+    [Parameter(ParameterSetName='Browser')][string]$BackupDirectory,
     [Parameter(Mandatory, ParameterSetName='Objects')][switch]$AsObject
 )
 
@@ -103,16 +114,17 @@ function Test-SameContent {
     }
 }
 
-function Get-TextPreview {
+function Get-TextDocument {
     param([IO.FileInfo]$File)
 
-    if (!$File) { return '' }
+    if (!$File) { return [pscustomobject]@{ Text = '' } }
     # Exclude common uploads even if a binary happens to contain only printable bytes.
     if ($File.Extension -match '^\.(bin|dat|pdf|zip|gz|7z|rar|docx?|xlsx?|pptx?|dll|exe|png|jpe?g|gif|webp|ico|mp[34]|mov|woff2?)$') {
         return $null
     }
     $bytes = [IO.File]::ReadAllBytes($File.FullName)
-    $encoding = [Text.UTF8Encoding]::new($false, $true)
+    $bom = $bytes.Length -ge 3 -and $bytes[0] -eq 239 -and $bytes[1] -eq 187 -and $bytes[2] -eq 191
+    $encoding = [Text.UTF8Encoding]::new($bom, $true)
     if ($bytes.Length -ge 2) {
         if ($bytes[0] -eq 255 -and $bytes[1] -eq 254) {
             $encoding = [Text.UnicodeEncoding]::new($false, $true, $true)
@@ -120,10 +132,23 @@ function Get-TextPreview {
             $encoding = [Text.UnicodeEncoding]::new($true, $true, $true)
         }
     }
-    try { $value = $encoding.GetString($bytes) }
+    $offset = $encoding.GetPreamble().Length
+    try { $value = $encoding.GetString($bytes, $offset, $bytes.Length - $offset) }
     catch [Text.DecoderFallbackException] { return $null }
     if ($value -match '[\x00-\x08\x0B\x0C\x0E-\x1F]') { return $null }
-    return ($value -replace '^\uFEFF', '' -replace '\r\n?', [string][char]10)
+    # Only the comparison view normalises newlines. Keep the exact original for splicing.
+    $stamp = $null
+    if ($AllowMerge) {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $stamp = [Convert]::ToBase64String($sha.ComputeHash($bytes)) }
+        finally { $sha.Dispose() }
+    }
+    return [pscustomobject]@{
+        Raw = $value
+        Text = $value -replace '\r\n?', [string][char]10
+        Encoding = $encoding
+        Stamp = $stamp
+    }
 }
 
 function Get-FilteredText {
@@ -157,20 +182,34 @@ function Compare-FilePair {
         if ($Right) { $file.RightBytes = $Right.Length } else { $file.Status = 'Removed' }
         if ($Left -and $Right -and (Test-SameContent $Left $Right)) { return }
 
+        $kind = $imageTypes[[IO.Path]::GetExtension($Path)]
+        if ($kind) {
+            $file.Note = 'Image'
+            if (!$AsObject -and !$WhatIfPreference) {
+                $file | Add-Member -NotePropertyName Images -NotePropertyValue @{
+                    left = Get-ImagePreview $Left $kind
+                    right = Get-ImagePreview $Right $kind
+                }
+            }
+            return $file
+        }
         if ($file.LeftBytes -gt 2MB -or $file.RightBytes -gt 2MB) {
             $file.Note = 'File exceeds the 2 MiB text preview limit.'
         } else {
-            $before = Get-TextPreview $Left
-            $after = Get-TextPreview $Right
+            $before = Get-TextDocument $Left
+            $after = Get-TextDocument $Right
             if ($null -eq $before -or $null -eq $after) {
                 $file.Note = 'Binary file or unsupported text encoding.'
             } else {
                 if ($Left -and $Right) {
-                    if ($before.Equals($after)) { return }
-                    $file.Ignored = (Get-FilteredText $before).Equals((Get-FilteredText $after))
+                    if ($before.Text.Equals($after.Text)) { return }
+                    $file.Ignored = (Get-FilteredText $before.Text).Equals((Get-FilteredText $after.Text))
+                    if ($AllowMerge) {
+                        $editStates.Add($Path, @{ Left = $before.Stamp; Right = $after.Stamp; Revision = 0 })
+                    }
                 }
-                $file.LeftText = $before
-                $file.RightText = $after
+                $file.LeftText = $before.Text
+                $file.RightText = $after.Text
             }
         }
     } catch {
@@ -180,23 +219,217 @@ function Compare-FilePair {
     return $file
 }
 
+function Get-MsmRelease {
+    param($Index)
+
+    $versions = [Collections.Generic.HashSet[string]]::new()
+    $sources = [Collections.Generic.List[string]]::new()
+    $incomplete = $false
+    foreach ($name in $Index.psbase.Keys) {
+        if ($name -notmatch '^(?:(?:.*[\\/])?bin[\\/])?MarvalSoftware\.ServiceDesk\.dll$') { continue }
+        $sources.Add($name)
+        $dll = $Index[$name]
+        try {
+            if ($dll.Attributes -band [IO.FileAttributes]::ReparsePoint) { $incomplete = $true; continue }
+            # Read the file version resource without loading or running the assembly.
+            $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($dll.FullName).FileVersion
+            if ($version -match '^\d+(?:\.\d+){2,3}$' -and $version -match '[1-9]') { $null = $versions.Add($version) }
+            else { $incomplete = $true }
+        } catch { $incomplete = $true }
+    }
+    $value = $null
+    $label = 'Unknown'
+    if ($versions.Count -gt 1) { $label = 'Mixed Versions' }
+    elseif (!$incomplete -and $versions.Count -eq 1) {
+        $value = $versions -join ''
+        $label = "v$value"
+    }
+    $source = $sources -join ', '
+    if (!$source) { $source = 'MarvalSoftware.ServiceDesk.dll was not found.' }
+    return @{ value = $value; label = $label; source = $source }
+}
+
+function Get-ImagePreview {
+    param([IO.FileInfo]$File, [string]$Kind)
+    if (!$File) { return $null }
+    if ($File.Length -gt 8MB) { return 'Image exceeds the 8 MiB preview limit.' }
+    if ($File.Length -gt $imageBudget.Remaining) { return 'The 24 MiB image preview limit was reached.' }
+    try {
+        $bytes = [IO.File]::ReadAllBytes($File.FullName)
+        $imageBudget.Remaining -= $bytes.Length
+        return "data:image/$Kind;base64," + [Convert]::ToBase64String($bytes)
+    } catch { return 'The image could not be read.' }
+}
+
+
+function Test-InFolder {
+    param([string]$Path, [string]$Root)
+    $separator = [IO.Path]::DirectorySeparatorChar
+    return ($Path.TrimEnd($separator) + $separator).StartsWith(
+        $Root.TrimEnd($separator) + $separator, [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Assert-RegularPath {
+    param([IO.FileSystemInfo]$Item)
+    while ($Item) {
+        $Item.Refresh()
+        if (!$Item.Exists -or ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'A path is missing or contains a link or junction. Run the comparison again.'
+        }
+        if ($Item -is [IO.FileInfo]) { $Item = $Item.Directory } else { $Item = $Item.Parent }
+    }
+}
+
+function Get-LineUpdate {
+    param([string]$Text, [string]$Line, [int]$Index, [string]$Action)
+    # Each real line has a start offset. A final newline does not create an extra editable row.
+    $breaks = [regex]::Matches($Text, '\r\n|\r|\n')
+    $count = $breaks.Count
+    if ($Text.Length -and $Text -notmatch '[\r\n]\z') { $count++ }
+    if ($Index -lt 0 -or $Index -gt $count -or ($Action -eq 'replace' -and $Index -eq $count)) {
+        throw 'The destination line is no longer available.'
+    }
+    $start = 0
+    if ($Index -gt 0 -and $Index -le $breaks.Count) {
+        $previous = $breaks[$Index - 1]
+        $start = $previous.Index + $previous.Length
+    }
+    $end = $Text.Length
+    $newline = [Environment]::NewLine
+    if ($Index -lt $breaks.Count) {
+        $end = $breaks[$Index].Index
+        $newline = $breaks[$Index].Value
+    } elseif ($breaks.Count) { $newline = $breaks[$breaks.Count - 1].Value }
+
+    if ($Action -eq 'replace') {
+        return $Text.Substring(0, $start) + $Line + $Text.Substring($end)
+    }
+    if (!$Text.Length) { return $Line }
+    if ($Index -gt $breaks.Count) { return $Text + $newline + $Line }
+    return $Text.Insert($start, $Line + $newline)
+}
+
+function Assert-ValidXml {
+    param([string]$Text)
+    $settings = [Xml.XmlReaderSettings]::new()
+    $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+    $settings.XmlResolver = $null
+    $reader = [Xml.XmlReader]::Create([IO.StringReader]::new($Text), $settings)
+    try {
+        $xml = [Xml.XmlDocument]::new()
+        $xml.XmlResolver = $null
+        $xml.Load($reader)
+        foreach ($section in $xml.SelectNodes('//*[add[@key]]')) {
+            $keys = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            foreach ($setting in $section.SelectNodes('add[@key]')) {
+                if (!$keys.Add($setting.GetAttribute('key'))) {
+                    throw 'Duplicate setting key in the same section.'
+                }
+            }
+        }
+    } finally { $reader.Dispose() }
+}
+
+function Get-CheckedDocument {
+    param([IO.FileInfo]$File, [string]$Stamp)
+    Assert-RegularPath $File
+    if ($File.Length -le 2MB) {
+        $document = Get-TextDocument $File
+        if ($document -and $document.Stamp -ceq $Stamp) { return $document }
+    }
+    throw 'A file has changed since the comparison. Run the script again before saving.'
+}
+
+function Set-ComparedLine {
+    [CmdletBinding(SupportsShouldProcess)]
+    param([int]$Id, [int]$Revision, [int]$Source, [int]$Target, [ValidateSet('insert','replace')][string]$Action)
+
+    # The browser supplies indexes only. Both paths and the unfiltered source text
+    # come from the original comparison, never from an HTTP request body.
+    if ($Id -lt 0 -or $Id -ge $files.Count) { throw 'Unknown file.' }
+    $entry = $files[$Id]
+    $state = $editStates[$entry.Path]
+    if (!$AllowMerge -or !$state -or $entry.Status -ne 'Changed' -or $entry.Note -or
+        $state.Revision -ne $Revision) { throw 'This comparison is no longer editable. Run the script again.' }
+    $left = $leftIndex[$entry.Path]
+    $right = $rightIndex[$entry.Path]
+    $from = Get-CheckedDocument $left $state.Left
+    $to = Get-CheckedDocument $right $state.Right
+    $sourceLines = $from.Text.Split([char]10)
+    $count = $sourceLines.Length
+    if (!$from.Text.Length -or $from.Text.EndsWith([string][char]10)) { $count-- }
+    if ($Source -lt 0 -or $Source -ge $count) { throw 'Unknown source line.' }
+    $newText = Get-LineUpdate $to.Raw $sourceLines[$Source] $Target $Action
+    if ($newText.Equals($to.Raw)) { throw 'The destination already matches this line.' }
+    if ($right.Extension -in '.config','.xml') { Assert-ValidXml $newText }
+    if ($to.Encoding.GetByteCount($newText) + $to.Encoding.GetPreamble().Length -gt 2MB) {
+        throw 'The updated file would exceed the text preview limit.'
+    }
+    if (!$PSCmdlet.ShouldProcess($right.FullName, "Back up and $Action line $($Target + 1)")) {
+        throw 'Save cancelled.'
+    }
+
+    $backupFolder = [IO.Directory]::CreateDirectory($backupRoot)
+    Assert-RegularPath $backupFolder
+    $unique = [guid]::NewGuid().ToString('N')
+    $backup = [IO.Path]::Combine($backupRoot, "$(Get-Date -Format yyyyMMdd-HHmmss)-$unique-$($right.Name).bak")
+    # Keep temporary copies of settings out of the application or website tree.
+    $temp = [IO.Path]::Combine($backupRoot, ".$unique.tmp")
+    $created = $false
+    try {
+        [IO.File]::Copy($right.FullName, $temp, $false)
+        $created = $true
+        [IO.File]::WriteAllText($temp, $newText, $to.Encoding)
+        $written = Get-TextDocument ([IO.FileInfo]::new($temp))
+        if (!$written -or !$written.Raw.Equals($newText)) { throw 'Could not verify the new text.' }
+        # Check again just before replacing the destination and creating its backup together.
+        $null = Get-CheckedDocument $left $state.Left
+        $null = Get-CheckedDocument $right $state.Right
+        if ([IO.File]::Exists($backup)) { throw 'The backup name already exists.' }
+        [IO.File]::Replace($temp, $right.FullName, $backup)
+        $created = $false
+    } finally {
+        if ($created -and [IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+    }
+    $state.Revision++
+    $state.Right = $written.Stamp
+    $entry.RightText = $written.Text
+    $right.Refresh()
+    $entry.RightBytes = $right.Length
+    $entry.Ignored = (Get-FilteredText $entry.LeftText).Equals((Get-FilteredText $entry.RightText))
+    Write-Information "Saved $($right.FullName). Backup: $backup" -InformationAction Continue
+    return @{
+        revision = $state.Revision
+        text = $entry.RightText
+        bytes = $entry.RightBytes
+        ignored = $entry.Ignored
+        backup = $backup
+    }
+}
+
+
 function Show-ComparisonPage {
     param([string]$Page, [switch]$Manual)
 
-    # Serve a single in-memory snapshot. No request is ever mapped to a file.
+    # Only merge mode keeps the listener open after the single page request.
     $server = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     try {
         $server.Start()
         $address = "127.0.0.1:$($server.LocalEndpoint.Port)"
         $route = '/' + [guid]::NewGuid().ToString('N')
         $url = "http://$address$route"
+        $loaded = $false
+        $timeout = 120
+        if ($AllowMerge) {
+            Write-Information 'Keep PowerShell open. Select Finish Editing or press Ctrl+C to stop.' -InformationAction Continue
+        }
         Write-Information "Open once on this PC within two minutes: $url" -InformationAction Continue
         if (!$Manual) {
             try { Start-Process -FilePath $url }
             catch { Write-Warning 'Open the link manually in your browser.' }
         }
         $timer = [Diagnostics.Stopwatch]::StartNew()
-        while ($timer.Elapsed.TotalSeconds -lt 120) {
+        while ($timer.Elapsed.TotalSeconds -lt $timeout) {
             if (!$server.Pending()) { Start-Sleep -Milliseconds 100; continue }
             $client = $server.AcceptTcpClient()
             try {
@@ -212,34 +445,88 @@ function Show-ComparisonPage {
                         $request = [Text.Encoding]::ASCII.GetString($buffer, 0, $length)
                     } while ($count -and $length -lt $buffer.Length -and !$request.Contains("`r`n`r`n"))
                 } catch [IO.IOException] { continue }
-                if (!$request.StartsWith("GET $route HTTP/1.1`r`n", [StringComparison]::Ordinal) -or
-                    !$request.Contains("`r`nHost: $address`r`n")) { continue }
-
-                $body = [Text.Encoding]::UTF8.GetBytes($Page)
+                if (!$request.Contains("`r`n`r`n") -or !$request.Contains("`r`nHost: $address`r`n")) { continue }
+                $finish = $false
+                if (!$loaded -and $request.StartsWith("GET $route HTTP/1.1`r`n", [StringComparison]::Ordinal)) {
+                    $type = 'text/html'
+                    $body = [Text.Encoding]::UTF8.GetBytes($Page)
+                    $finish = !$AllowMerge
+                    $loaded = $true
+                } elseif ($loaded -and $AllowMerge -and
+                    $request.Contains("`r`nOrigin: http://$address`r`n") -and
+                    $request.Contains("`r`nX-Folder-Session: $sessionKey`r`n") -and
+                    $request -cmatch "^POST $route/(finish|([0-9]{1,8})/([0-9]{1,8})/([0-9]{1,8})/([0-9]{1,8})/(insert|replace)) HTTP/1\.1\r\n") {
+                    $type = 'application/json'
+                    if ($Matches[1] -eq 'finish') {
+                        $finish = $true
+                        $result = @{ finished = $true }
+                    } else {
+                        try {
+                            $result = Set-ComparedLine -Id $Matches[2] -Revision $Matches[3] -Source $Matches[4] `
+                                -Target $Matches[5] -Action $Matches[6]
+                        } catch { $result = @{ error = $_.Exception.Message } }
+                    }
+                    $body = [Text.Encoding]::UTF8.GetBytes(($result | ConvertTo-Json -Compress))
+                } else { continue }
                 $header = @(
                     'HTTP/1.1 200 OK'
-                    'Content-Type: text/html; charset=utf-8'
+                    "Content-Type: $type; charset=utf-8"
                     "Content-Length: $($body.Length)"
                     'Cache-Control: no-store'
                     'Referrer-Policy: no-referrer'
-                    "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+                    "Content-Security-Policy: default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
                     'Connection: close'
                     '', ''
                 ) -join "`r`n"
                 $bytes = [Text.Encoding]::ASCII.GetBytes($header)
                 $stream.Write($bytes, 0, $bytes.Length)
                 $stream.Write($body, 0, $body.Length)
-                return
+                if ($finish) { return }
+                $timeout = 900
+                $timer.Restart()
             } finally { $client.Dispose() }
         }
+        if ($loaded) { Write-Warning 'Editing closed after 15 minutes of inactivity.'; return }
         throw 'The local link expired. Run the comparison again to create a new view.'
     } finally { $server.Stop() }
 }
 
 $original = Get-ComparisonFolder $LeftPath 'Original (left)'
 $updated = Get-ComparisonFolder $RightPath 'New (right)'
+$sessionKey = $null
+$backupRoot = $null
+if ($BackupDirectory -and !$AllowMerge) { throw 'Use -BackupDirectory with -AllowMerge.' }
+if ($AllowMerge) {
+    if ((Test-InFolder $updated.FullName $original.FullName) -or (Test-InFolder $original.FullName $updated.FullName)) {
+        throw 'Choose two separate, non-overlapping folders for editing.'
+    }
+    Assert-RegularPath $original
+    Assert-RegularPath $updated
+    if ($BackupDirectory) {
+        $backupFolder = Get-ComparisonFolder $BackupDirectory 'Backup'
+        Assert-RegularPath $backupFolder
+        $backupRoot = $backupFolder.FullName
+    } else {
+        $localData = [Environment]::GetFolderPath('LocalApplicationData')
+        if (!$localData) { throw 'Specify a private folder using -BackupDirectory.' }
+        $backupRoot = [IO.Path]::Combine($localData, 'Compare-Folder', 'Backups')
+    }
+    if ((Test-InFolder $backupRoot $original.FullName) -or (Test-InFolder $backupRoot $updated.FullName) -or
+        [IO.Path]::GetPathRoot($backupRoot) -ne [IO.Path]::GetPathRoot($updated.FullName)) {
+        throw 'Use -BackupDirectory with a private folder on the New drive outside both compared folders.'
+    }
+    $sessionKey = [guid]::NewGuid().ToString('N')
+    $editStates = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+}
 $leftIndex = Get-FileIndex $original
 $rightIndex = Get-FileIndex $updated
+$leftVersion = Get-MsmRelease $leftIndex
+$rightVersion = Get-MsmRelease $rightIndex
+$imageTypes = @{
+    '.jpg' = 'jpeg'; '.jpeg' = 'jpeg'; '.png' = 'png'; '.gif' = 'gif'; '.webp' = 'webp'
+    '.bmp' = 'bmp'; '.ico' = 'x-icon'; '.avif' = 'avif'; '.svg' = 'svg+xml'
+}
+$imageBudget = @{ Remaining = 24MB }
 $paths = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
 $paths.UnionWith($leftIndex.psbase.Keys)
 $paths.UnionWith($rightIndex.psbase.Keys)
@@ -279,8 +566,12 @@ if ($AsObject) { return }
     Differences = $files.Count - $ignored - $issues
     Filtered = $ignored
     Issues = $issues
+    OriginalMSM = $leftVersion.label
+    NewMSM = $rightVersion.label
 }
-if (!$PSCmdlet.ShouldProcess('Local browser', 'Share a single read-only comparison on this PC')) { return }
+$operation = 'Open a read-only comparison'
+if ($AllowMerge) { $operation = 'Allow reviewed line copies from Original to New with a backup before each save' }
+if (!$PSCmdlet.ShouldProcess('Local browser', $operation)) { return }
 
 $data = @{
     left = $original.FullName
@@ -289,6 +580,10 @@ $data = @{
     total = $paths.Count
     guid = $guidPattern
     hash = $hashPattern
+    session = $sessionKey
+    backups = $backupRoot
+    leftVersion = $leftVersion
+    rightVersion = $rightVersion
 } | ConvertTo-Json -Depth 4 -Compress
 # Keep file content out of executable markup, including text containing a closing script tag.
 $data = $data.Replace('<', '\u003c')
@@ -299,7 +594,7 @@ $page = @'
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="data:,">
-<title>Folder comparison</title>
+<title>Folder Comparison</title>
 <style>
 :root {
   --ink:#172731; --muted:#566970; --rule:#d9e0df; --paper:#f5f7f6;
@@ -321,6 +616,20 @@ h1 { font-weight:600; font-size:19px; letter-spacing:-.35px }
 header span { color:#b9d3d2; font-size:13px; border-left:1px solid #557076; padding-left:14px }
 .toggle { margin-left:auto; gap:8px; user-select:none }
 .toggle input { width:17px; height:17px; accent-color:#76dfc1; margin:0 }
+#finish { background:transparent; border:1px solid #84a7a8; color:white; padding:6px 10px; border-radius:5px }
+#themeLabel { margin-left:6px }
+.version { color:var(--muted); font-size:12px; font-weight:600; cursor:help }
+#release { padding:3px 9px; border-radius:4px; color:#26604a; background:#def2e6; white-space:nowrap; font-weight:600; font-size:12px }
+#release.different { background:#ffe0db; color:#8d2a15 }
+#release.unknown { background:#e7ecee; color:#4f5b60 }
+.picture { min-width:0; margin:0; text-align:center; padding:16px; border-right:1px solid var(--rule) }
+.canvas { padding:12px; display:grid; place-items:center; overflow:auto; min-height:270px;
+  background:repeating-conic-gradient(var(--paper) 0 25%,transparent 0 50%) 0 0 / 22px 22px }
+.canvas img { min-width:0; max-width:100%; max-height:48vh; cursor:zoom-in; object-fit:contain }
+.canvas.zoom img { max-width:none; max-height:none; cursor:zoom-out; justify-self:start; align-self:start }
+.canvas.zoom { max-height:52vh; grid-template-columns:max-content }
+.picture figcaption { font:13px/1.5 var(--font); color:var(--muted); margin-top:10px }
+#finish:hover { background:#2c4a51 }
 main { display:grid; grid-template-columns:clamp(265px,24vw,370px) minmax(0,1fr); min-height:0 }
 aside,article { display:flex; flex-direction:column; min-height:0 }
 aside { border-right:1px solid var(--rule); background:var(--paper) }
@@ -344,6 +653,28 @@ aside { border-right:1px solid var(--rule); background:var(--paper) }
 #position { color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums; margin-right:6px }
 .nav button { padding:1px 11px; font-size:20px }
 .split { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
+.editable .split { grid-template-columns:minmax(0,1fr) 48px minmax(0,1fr) }
+.editable .source:last-child { grid-column:3 }
+.action { display:grid; place-items:center; border-right:1px solid var(--rule); background:var(--paper) }
+.copy { background:#fff; color:var(--teal); border:1px solid #87b6ac; border-radius:5px;
+  font:600 20px/1.2 "Segoe UI",sans-serif; margin:3px; width:36px }
+.copy:hover:enabled,#save:hover:enabled { background:#005549; color:white }
+#notice { padding:9px 16px; font-size:13px; background:#e4f4ec; overflow-wrap:anywhere }
+#notice button { float:right; border:0; background:none; color:var(--teal) }
+dialog { color:var(--ink); padding:22px; border:1px solid var(--rule); border-radius:10px; width:min(750px,90vw);
+  max-height:90vh; box-shadow:0 20px 75px #142c3933; overflow-wrap:anywhere }
+dialog::backdrop { background:#0a253266 }
+dialog h2 { font-size:19px; margin-bottom:6px }
+dialog h3 { font-size:13px; margin:16px 0 5px }
+dialog pre { margin:0; white-space:pre-wrap; font:14px/1.55 var(--font); padding:10px;
+  background:#fff0ec; max-height:20vh; overflow:auto; border-radius:4px }
+dialog #incoming { background:#e8f8ef }
+#incomingTitle { color:var(--teal) }
+dialog p { margin-top:12px }
+dialog .row { justify-content:flex-end; margin-top:20px }
+dialog button { border:1px solid var(--rule); background:white; padding:8px 13px; border-radius:6px }
+#save { background:var(--teal); color:white; font-weight:600 }
+#problem { color:var(--rust); font-weight:600 }
 .source { padding:14px 18px; background:#f8fafa; min-width:0; border-bottom:1px solid var(--rule) }
 .source:first-child,.cell:first-child { border-right:1px solid var(--rule) }
 h3 { font-size:14px; color:var(--rust); font-weight:650 }
@@ -365,9 +696,38 @@ mark { color:#511c10; background:#ffb9aa; border-radius:2px }
 #more[hidden] { display:none }
 footer { background:var(--paper); border-top:1px solid var(--rule); font-size:12px; padding:9px 18px; color:var(--muted) }
 footer span:last-child { margin-left:auto }
+html.dark {
+  color-scheme:dark; --ink:#e4efee; --muted:#b0c4ca; --rule:#35464d; --paper:#17252c;
+  --teal:#77dec3; --rust:#ffa998; background:#101b21
+}
+.dark input,.dark select,.dark .nav button,.dark dialog,.dark #more,.dark #cancel,.dark .copy { background:#1f313a; border-color:#4c636c }
+.dark header { background:#0c2026 }
+.dark button:hover:enabled { background:#263e48 }
+.dark .file[aria-current=true],.dark .file[aria-current=true]:hover,.dark #notice { background:#19453e }
+.dark .source { background:#142229 }
+.dark .cell,.dark dialog pre { background:#37242a }
+.dark .cell:last-child,.dark dialog #incoming { background:#12352e }
+.dark .cell.absent { background:repeating-linear-gradient(-45deg,#152329,#152329 5px,#1b2b32 5px,#1b2b32 6px) }
+.dark .line { color:var(--rust) }
+.dark .cell:last-child .line { color:var(--teal) }
+.dark .gap { border-top-color:#101b21 }
+.dark #save { color:#0c2026 }
+.dark #save:hover:enabled { color:white }
+.dark .copy:hover:enabled { background:#335953 }
+.dark .Changed { background:#263e5e; color:#bad7ff }
+.dark .Added,.dark #release { background:#215247; color:#a2eed3 }
+.dark .Removed,.dark .Error,.dark #release.different { background:#5a322d; color:#ffc0b6 }
+.dark #release.unknown { background:#283940; color:#c5d7de }
+@media (max-width:1120px) {
+  .toolbar { flex-wrap:wrap; gap:7px }
+  .source .row { flex-wrap:wrap; gap:6px }
+  header { padding:12px; gap:9px }
+  header span { display:none }
+}
 @media (max-width:950px) {
   main { grid-template-columns:235px minmax(0,1fr) }
-  header span { display:none }
+  header { flex-wrap:wrap; font-size:13px }
+  h1 { font-size:16px }
   .file { font-size:13px; padding:10px 11px; gap:6px }
   .cell { font-size:12px }
   .line { padding:0 6px; min-width:3em }
@@ -380,20 +740,24 @@ footer span:last-child { margin-left:auto }
   <svg aria-hidden="true" width="33" height="28" viewBox="0 0 33 28" fill="none" stroke="#82dec2" stroke-width="2">
     <path d="M2 24V4h10l4 4h15v16zM16 9v15M5 16h8m7 0h8m-4-4v8"/>
   </svg>
-  <h1>Folder comparison</h1><span>Read-only</span>
-  <label class="toggle"><input id="reveal" type="checkbox">Show hashes and GUIDs</label>
+  <h1>Folder Comparison</h1><span id="mode">Read-Only</span>
+  <label class="toggle"><input id="reveal" type="checkbox">Show Hashes and GUIDs</label>
+  <label class="toggle" id="themeLabel"><input id="theme" type="checkbox">Dark Mode</label>
+  <button id="finish" hidden>Finish Editing</button>
 </header>
 <main>
   <aside>
     <div class="filters">
       <select id="status" aria-label="Filter by change"></select>
-      <input id="query" type="search" placeholder="Find a file or folder" aria-label="Find a file or folder" autocomplete="off">
+      <input id="query" type="search" placeholder="Find a File or Folder" aria-label="Find a File or Folder" autocomplete="off">
     </div>
     <nav id="list" aria-label="Files with differences"></nav>
   </aside>
   <article>
+    <div id="notice" role="status" hidden><button id="dismiss" aria-label="Dismiss notification">Dismiss</button><span></span></div>
     <div class="row toolbar">
       <h2 id="title"></h2>
+      <span id="release"></span>
       <div class="nav">
         <span id="position" aria-live="polite"></span>
         <button id="prev" title="Previous file (up arrow)" aria-label="Previous file">&uarr;</button>
@@ -402,11 +766,11 @@ footer span:last-child { margin-left:auto }
     </div>
     <div class="split">
       <div class="source">
-        <div class="row"><h3>Original</h3><span id="leftSize" class="size"></span></div>
+        <div class="row"><h3>Original</h3><span id="leftVersion" class="version"></span><span id="leftSize" class="size"></span></div>
         <div id="left" class="path"></div>
       </div>
       <div class="source">
-        <div class="row"><h3>New</h3><span id="rightSize" class="size"></span></div>
+        <div class="row"><h3>New</h3><span id="rightVersion" class="version"></span><span id="rightSize" class="size"></span></div>
         <div id="right" class="path"></div>
       </div>
     </div>
@@ -415,20 +779,130 @@ footer span:last-child { margin-left:auto }
 </main>
 <footer>
   <span id="summary"></span>
-  <span>Local snapshot &middot; Run the script again to refresh</span>
+  <span id="sessionInfo">Local snapshot &middot; Run the script again to refresh</span>
 </footer>
+<dialog id="review" aria-labelledby="question">
+  <h2 id="question"></h2>
+  <div id="destination" class="path"></div>
+  <h3 id="currentTitle"></h3>
+  <pre id="current"></pre>
+  <h3 id="incomingTitle"></h3>
+  <pre id="incoming"></pre>
+  <p>The entire line will be copied, including any hidden identifiers.</p>
+  <p>The previous file will be backed up in <strong id="backupFolder"></strong>.</p>
+  <p id="problem" role="alert"></p>
+  <div class="row">
+    <button id="cancel" autofocus>Cancel</button>
+    <button id="save">Back Up and Save</button>
+  </div>
+</dialog>
 <script type="application/json" id="payload">__COMPARISON__</script>
 <script>
 'use strict';
 const el = id => document.getElementById(id);
 const report = JSON.parse(el('payload').textContent);
 el('payload').remove();
-el('left').textContent = report.left;
-el('right').textContent = report.right;
+const theme = el('theme');
+theme.checked = matchMedia('(prefers-color-scheme: dark)').matches;
+theme.onchange = ()=>document.documentElement.classList.toggle('dark',theme.checked);
+theme.onchange();
+function fullPath(root,file) {
+  if (!file) return root;
+  const separator = root.includes('\\') ? '\\' : '/';
+  return root.replace(/[\\/]$/,'')+separator+file.Path;
+}
+for (const side of ['leftVersion','rightVersion']) {
+  el(side).textContent = 'MSM '+report[side].label;
+  el(side).title = report[side].source;
+}
+const release = el('release');
+const known = report.leftVersion.value && report.rightVersion.value;
+const sameVersion = known && report.leftVersion.value===report.rightVersion.value;
+release.textContent = !known ? 'MSM Version Unverified' : sameVersion ? 'MSM Versions Match' : 'MSM Versions Differ';
+release.className = !known ? 'unknown' : sameVersion ? '' : 'different';
+release.title = 'Original: '+report.leftVersion.source+'\nNew: '+report.rightVersion.source;
 const guid = new RegExp(report.guid,'gi'), hash = new RegExp(report.hash,'gi');
 const reveal = el('reveal'), statusFilter = el('status'), query = el('query');
 const list = el('list'), diff = el('diff');
 let visible = [], selected;
+let editing = Boolean(report.session);
+const review = el('review');
+const sessionInfo = el('sessionInfo');
+if (editing) {
+  el('mode').textContent = 'Original \u2192 New';
+  el('finish').hidden = false;
+  sessionInfo.textContent = 'Select \u2192 to review a line. Keep PowerShell open.';
+}
+function notify(text) {
+  el('notice').querySelector('span').textContent = text;
+  el('notice').hidden = false;
+}
+el('dismiss').onclick = ()=>{ el('notice').hidden = true; };
+
+async function send(action) {
+  const response = await fetch(location.pathname+'/'+action,{
+    method:'POST', headers:{'X-Folder-Session':report.session}, redirect:'error', keepalive:true
+  });
+  if (!response.ok) throw new Error('No confirmation');
+  return response.json();
+}
+
+function endSession() {
+  editing = false;
+  el('mode').textContent = 'Read-Only';
+  el('finish').hidden = true;
+  sessionInfo.textContent = 'Editing closed. Run the script again to refresh.';
+  refresh();
+}
+el('finish').onclick = async ()=>{
+  el('finish').disabled = true;
+  try { await send('finish'); }
+  catch { notify('Could not confirm closure. If PowerShell is still waiting, press Ctrl+C there.'); }
+  endSession();
+};
+window.addEventListener('pagehide',()=>{ if (editing) send('finish').catch(()=>{}); });
+
+function reviewLine(file,source,target,insert,original,updated) {
+  const action = insert ? 'insert' : 'replace';
+  const save = el('save'), cancel = el('cancel');
+  el('destination').textContent = fullPath(report.right,file);
+  el('question').textContent = (insert ? 'Insert at Line ' : 'Replace Line ')+(target+1)+' in New?';
+  el('currentTitle').textContent = !insert ? 'New \u00b7 Current Line '+(target+1) :
+      target===updated.length ? 'New \u00b7 Append at the End' : 'New \u00b7 Insert Before This Line';
+  el('current').textContent = updated[target] ?? '';
+  el('current').hidden = target===updated.length;
+  el('incomingTitle').textContent = 'Original \u00b7 Copy Line '+(source+1);
+  el('incoming').textContent = original[source];
+  el('backupFolder').textContent = report.backups;
+  el('problem').textContent = known && !sameVersion ? 'MSM versions differ. Check that this setting applies to the new version.' : '';
+  save.disabled = cancel.disabled = false;
+  cancel.onclick = ()=>review.close();
+  review.oncancel = e=>{ if (cancel.disabled) e.preventDefault(); };
+  save.onclick = async ()=>{
+    save.disabled = cancel.disabled = true;
+    try {
+      const result = await send([report.files.indexOf(file),file.revision||0,source,target,action].join('/'));
+      if (result.error) {
+        el('problem').textContent = result.error;
+        cancel.disabled = false;
+        return;
+      }
+      file.revision = result.revision;
+      file.RightText = result.text;
+      file.RightBytes = result.bytes;
+      file.Ignored = result.ignored;
+      file.matched = file.LeftText===file.RightText;
+      review.close();
+      notify('Saved '+file.Path+' in New. Backup: '+result.backup);
+      refresh();
+    } catch {
+      review.close();
+      endSession();
+      notify('Save result unknown. Check the destination and PowerShell output before trying again.');
+    }
+  };
+  review.showModal();
+}
 
 function node(tag, cls, value = '') {
   const item = document.createElement(tag);
@@ -544,22 +1018,45 @@ function highlight(left,right,before,after) {
 
 function renderText(file) {
   const a = lines(file.LeftText,file.RightText), b = lines(file.RightText,file.LeftText);
-  if (!a.length && !b.length) { message(diff,'Empty file','There is no text to display.'); return; }
-  function* changes() {
-    for (const [i,j,x,y] of gaps(a,b)) {
-      for (let n=0; i+n<x || j+n<y; n++) {
-        yield [i+n<x ? i+n : null, j+n<y ? j+n : null, n===0];
-      }
+  const editable = editing && file.Status==='Changed';
+  const raw = value=>value ? value.replace(/\n$/,'').split('\n') : [];
+  const original = editable ? raw(file.LeftText) : [], updated = editable ? raw(file.RightText) : [];
+  if (!a.length && !b.length) { message(diff,'Empty File','There is no text to display.'); return; }
+  // Align named XML settings by key so an insertion next to a changed setting
+  // cannot turn the neighbouring key into the proposed replacement.
+  const xml = /\.(config|xml)$/i.test(file.Path);
+  function identity(line) {
+    const match = /^\s*<add\s+[^>]*?\bkey\s*=\s*(["'])(.*?)\1/i.exec(line);
+    return match ? '\x02'+match[2] : line;
+  }
+  const keysA = xml ? a.map(identity) : a, keysB = xml ? b.map(identity) : b;
+  function* block(i,j,x,y) {
+    for (let n=0; i+n<x || j+n<y; n++) {
+      const left = i+n<x ? i+n : null, right = j+n<y ? j+n : null;
+      if (xml && left!==null && right!==null &&
+          (keysA[left].startsWith('\x02') || keysB[right].startsWith('\x02'))) {
+        yield [left,null,n===0,right];
+        yield [null,right,false,y];
+      } else yield [left,right,n===0,y];
     }
   }
-  const rows = changes(), more = node('button','','Show more differences');
+  function* changes() {
+    let i=0, j=0;
+    for (const [x,y] of common(keysA,keysB)) {
+      if (i<x || j<y) yield* block(i,j,x,y);
+      if (a[x]!==b[y]) yield [x,y,true,y];
+      i=x+1; j=y+1;
+    }
+    yield* block(i,j,a.length,b.length);
+  }
+  const rows = changes(), more = node('button','','Show More Differences');
   more.id = 'more';
   diff.append(more);
   let current = rows.next();
   function addPage() {
     const fragment = document.createDocumentFragment();
     for (let k=0; k<250 && !current.done; k++, current=rows.next()) {
-      const [i,j,gap] = current.value;
+      const [i,j,gap,nextLine] = current.value;
       const row = node('div',gap && (k || diff.firstChild!==more) ? 'split gap' : 'split');
       function cell(n) {
         const side = node('div',n===null ? 'cell absent' : 'cell');
@@ -569,6 +1066,19 @@ function renderText(file) {
         return code;
       }
       const left = cell(i), right = cell(j);
+      if (editable) {
+        const slot = node('div','action');
+        row.insertBefore(slot,row.lastChild);
+        // An unpaired source line belongs immediately before the next common line.
+        const target = j===null ? nextLine : j;
+        if (i!==null && i<original.length && (j===null ? target<=updated.length : target<updated.length)) {
+          const button = node('button','copy','\u2192');
+          button.title = 'Review copying Original line '+(i+1)+' to New line '+(target+1);
+          button.setAttribute('aria-label',button.title);
+          button.onclick = ()=>reviewLine(file,i,target,j===null,original,updated);
+          slot.append(button);
+        }
+      }
       if (i!==null && j!==null) {
         highlight(left,right,a[i],b[j]);
       } else {
@@ -584,25 +1094,59 @@ function renderText(file) {
   addPage();
 }
 
+function renderImages(file) {
+  const pair = node('div','split');
+  for (const side of ['left','right']) {
+    const figure = node('figure','picture');
+    const canvas = node('div','canvas');
+    const caption = node('figcaption','');
+    const data = file.Images[side];
+    if (data && data.startsWith('data:image/')) {
+      const img = node('img','');
+      img.alt = (side==='left' ? 'Original ' : 'New ')+file.Path;
+      img.onload = ()=>{
+        const dimensions = img.naturalWidth+' \u00d7 '+img.naturalHeight+' px';
+        function zoom() {
+          const enlarged = canvas.classList.toggle('zoom');
+          caption.textContent = dimensions+(enlarged ? ' \u00b7 Click to Fit' : ' \u00b7 Click for Actual Size');
+        }
+        caption.textContent = dimensions+' \u00b7 Click for Actual Size';
+        img.tabIndex = 0;
+        img.onclick = zoom;
+        img.onkeydown = event=>{ if (event.key==='Enter') zoom(); };
+      };
+      img.onerror = ()=>canvas.replaceChildren('Image preview unavailable.');
+      canvas.append(img);
+      img.src = data;
+    } else canvas.textContent = data || 'Not Present';
+    figure.append(canvas,caption);
+    pair.append(figure);
+  }
+  diff.append(pair);
+}
+
 function show(index, move=false) {
   const file = visible[index];
   const previous = list.querySelector('[aria-current]');
   if (previous) previous.removeAttribute('aria-current');
   selected = file;
+  document.querySelector('article').classList.toggle('editable',Boolean(editing && file && file.Status==='Changed' && !file.Note));
   diff.replaceChildren();
   diff.scrollTop = 0;
   el('prev').disabled = index<=0;
   el('next').disabled = index+1>=visible.length;
   el('position').textContent = file ? (index+1)+' / '+visible.length : '';
-  el('title').textContent = file ? file.Path : 'Folder comparison';
+  el('title').textContent = file ? file.Path : 'Folder Comparison';
+  el('left').textContent = fullPath(report.left,file);
+  el('right').textContent = fullPath(report.right,file);
   const size = n => n==null ? '' : n.toLocaleString('en-GB')+(n===1?' byte':' bytes');
   el('leftSize').textContent = file ? size(file.LeftBytes) : '';
   el('rightSize').textContent = file ? size(file.RightBytes) : '';
   if (!file) {
     const filtered = query.value || statusFilter.value;
-    const hidden = report.files.some(f=>f.Ignored) && !reveal.checked;
-    message(diff, filtered ? 'No matching files' : 'No differences to show',
-      filtered ? 'Change the filter or search.' : hidden ? 'Select Show hashes and GUIDs to review filtered changes.' : 'The compared files match.');
+    const hidden = report.files.some(f=>!f.matched && f.Ignored) && !reveal.checked;
+    message(diff, filtered ? 'No Matching Files' : 'No Differences to Show',
+      filtered ? 'Change the filter or search.' : hidden ? 'Select Show Hashes and GUIDs to review filtered changes.' : 'The compared files match.');
     return;
   }
   const button = list.children[index];
@@ -611,23 +1155,24 @@ function show(index, move=false) {
     if (list.contains(document.activeElement)) button.focus({preventScroll:true});
     button.scrollIntoView({block:'nearest'});
   }
-  if (file.Status==='Removed') el('rightSize').textContent = 'Not present';
-  if (file.Status==='Added') el('leftSize').textContent = 'Not present';
-  if (file.Note) {
-    const title = {Changed:'File contents differ', Added:'New file', Removed:'File removed',
-                   Skipped:'Comparison skipped', Error:'Could not compare file'};
+  if (file.Status==='Removed') el('rightSize').textContent = 'Not Present';
+  if (file.Status==='Added') el('leftSize').textContent = 'Not Present';
+  if (file.Images) renderImages(file);
+  else if (file.Note) {
+    const title = {Changed:'File Contents Differ', Added:'New File', Removed:'File Removed',
+                   Skipped:'Comparison Skipped', Error:'Could Not Compare File'};
     message(diff,title[file.Status],file.Note);
   } else renderText(file);
 }
 
 function refresh() {
-  const available = report.files.filter(f=>reveal.checked || !f.Ignored);
+  const available = report.files.filter(f=>!f.matched && (reveal.checked || !f.Ignored));
   const term = query.value.trim().toLowerCase();
   const filter = statusFilter.value;
   statusFilter.replaceChildren();
   for (const key of ['','Changed','Added','Removed','Skipped','Error']) {
     const count = key ? available.filter(f=>f.Status===key).length : available.length;
-    if (count || !key) statusFilter.add(new Option((key||'All differences')+' ('+count+')',key));
+    if (count || !key) statusFilter.add(new Option((key||'All Differences')+' ('+count+')',key));
   }
   if ([...statusFilter.options].some(o=>o.value===filter)) statusFilter.value=filter;
   visible = available.filter(f=>(!statusFilter.value || f.Status===statusFilter.value) && f.Path.toLowerCase().includes(term));
@@ -642,7 +1187,7 @@ function refresh() {
     fragment.append(button);
   });
   list.replaceChildren(fragment);
-  const hidden = report.files.length-available.length;
+  const hidden = report.files.filter(f=>!f.matched && f.Ignored && !reveal.checked).length;
   const issues = report.files.filter(f=>f.Status==='Skipped' || f.Status==='Error').length;
   el('summary').textContent = report.total+' paths compared  \u00b7  '+hidden+' filtered by identifier'+
       (issues ? '  \u00b7  '+issues+' skipped or unreadable' : '');
@@ -657,7 +1202,7 @@ el('prev').onclick = ()=>step(-1);
 el('next').onclick = ()=>step(1);
 query.oninput = statusFilter.onchange = reveal.onchange = refresh;
 document.addEventListener('keydown',event=>{
-  if (event.target.matches('input,select') || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (review.open || event.target.matches('input,select') || event.altKey || event.ctrlKey || event.metaKey) return;
   if (event.key==='ArrowUp' || event.key==='ArrowDown') {
     event.preventDefault();
     step(event.key==='ArrowUp' ? -1 : 1);
