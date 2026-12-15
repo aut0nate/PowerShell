@@ -142,6 +142,7 @@ if (-not $ListOnly) {
 }
 
 $partial = $null
+$report = $null
 $checkBlob = -not $ListOnly
 try {
     $report = Invoke-GuestTransfer $data $vm.location
@@ -181,8 +182,11 @@ try {
         try {
             if ($report.SHA256 -or (Invoke-TransferCli (@('storage','blob','exists') + $blob)).exists) {
                 Invoke-TransferCli (@('storage','blob','delete') + $blob) -Format none
+                $remaining = Invoke-TransferCli (@('storage','blob','exists') + $blob)
+                if ($remaining.exists -ne $false) { throw 'Deletion could not be verified.' }
+                Write-Verbose 'Confirmed the active transfer blob is absent.'
             }
-        } catch { Write-Warning "Check and remove temporary blob $StorageAccount/$Container/$id.bin. Cleanup failed." }
+        } catch { Write-Warning "Check temporary blob $StorageAccount/$Container/$id.bin. Could not confirm deletion." }
     }
     if ($partial -and (Test-Path -LiteralPath $partial)) { Remove-Item -LiteralPath $partial -Force -Confirm:$false }
 }
