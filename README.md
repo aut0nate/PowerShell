@@ -15,7 +15,7 @@ Choose a task below or [try a read-only folder size check](#test-locally). Run e
 ### Features
 
 - [Windows inventory and maintenance](#windows-inventory-and-maintenance) — inspect a PC or server, change settings and collect diagnostics.
-- [Files and storage](#files-and-storage) — measure folders, find large files and export a file list.
+- [Files and storage](#files-and-storage) — compare folders side by side, measure folders, find large files and export a file list.
 - [Directory and cloud administration](#directory-and-cloud-administration) — look up Active Directory users, check Azure Batch quotas and download files from private Windows VMs.
 - [Check Windows CVE patch status](#check-windows-cve-patch-status) — review the evidence for a specific fix.
 - [Network, security and dates](#network-security-and-dates) — time a web request, generate a password or compare two dates.
@@ -100,11 +100,43 @@ Choose an existing private folder outside the repository. Replace `C:\Reports` w
 
 ### Files and storage
 
+- [Compare-Folder](Files/Compare-Folder.ps1) shows changed lines and added or removed files in a read-only browser view.
 - [Get-DirectorySize](Files/Get-DirectorySize.ps1) measures a folder and counts its contents. Add `-Recurse` to include subfolders.
 - [Get-FileInventory](Files/Get-FileInventory.ps1) lists paths, sizes and modification dates.
 - [Get-FileExtensionCount](Files/Get-FileExtensionCount.ps1) counts files by extension.
 
-All three accept literal paths and skip hidden items unless you use `-IncludeHidden`. The inventory and extension tools include subfolders by default. Use `-TopOnly` to limit either to the specified folder.
+All four accept literal paths. The comparison includes hidden files. The other three skip hidden items unless you use `-IncludeHidden`. The inventory and extension tools include subfolders by default. Use `-TopOnly` to limit either to the specified folder.
+
+<details>
+<summary>Compare two folders and review configuration changes and uploads</summary>
+
+Run the script in Windows PowerShell 5.1 or PowerShell 7. Enter the original folder first and the new folder second. In a standard Windows desktop PowerShell session, press Enter at either prompt to choose a folder.
+
+```powershell
+.\Files\Compare-Folder.ps1
+```
+
+You can also supply either or both paths.
+
+```powershell
+.\Files\Compare-Folder.ps1 -LeftPath 'C:\Sites\Original' -RightPath 'C:\Sites\New'
+```
+
+1. In a modern browser such as Edge or Chrome, search by filename or subfolder, or filter by change. Use the up and down arrows to move between files.
+2. Review the original on the left and the new version on the right. Only changed lines appear. The line numbers refer to the source files. For binary uploads, the view reports changes in content even when the sizes match.
+3. Tick **Show hashes and GUIDs** to check hidden changes. The filter masks hyphenated GUIDs and whole hexadecimal values of 32, 40, 56, 64, 96 or 128 characters in text. These can include genuine settings. Filenames, additions and removals stay visible.
+
+The comparison matches exact relative paths, including case. A rename appears as a removal and an addition. It ignores timestamps and empty folders. Check **Skipped** and **Error** for links and unreadable files.
+
+The script compares UTF-8 and byte-order-marked UTF-16 as text up to 2 MiB per file. It ignores line ending and encoding differences in that text. On very long lines, an ellipsis marks omitted matching text. Larger files and binary uploads use a byte comparison. Changed files remain listed after the combined 32 MiB preview limit.
+
+**Keep the tab private.** The script sends the page once to a browser on this PC and saves no report. The page contains full text for previewed files, including filtered values and possible secrets. Close the tab when finished. Run the script again for a fresh comparison.
+
+- `-NoOpen` prints a local link for you to open within two minutes.
+- `-WhatIf` compares the folders and returns counts without opening the view.
+- `-AsObject` returns file details without text or a browser. Identifier-only changes have `Ignored` set to `True`.
+
+</details>
 
 <details>
 <summary>Find the ten largest files</summary>
