@@ -100,7 +100,7 @@ Choose an existing private folder outside the repository. Replace `C:\Reports` w
 
 ### Files and storage
 
-- [Compare-Folder](Files/Compare-Folder.ps1) compares text and images side by side. The default view is read-only. Use `-AllowMerge` to copy individual lines from Original to New.
+- [Compare-Folder](Files/Compare-Folder.ps1) compares text and images side by side. The default view is read-only. Use `-AllowMerge` to copy lines from Original to New and download a printable change report.
 - [Get-DirectorySize](Files/Get-DirectorySize.ps1) measures a folder and counts its contents. Add `-Recurse` to include subfolders.
 - [Get-FileInventory](Files/Get-FileInventory.ps1) lists paths, sizes and modification dates.
 - [Get-FileExtensionCount](Files/Get-FileExtensionCount.ps1) counts files by extension.
@@ -133,7 +133,7 @@ The comparison matches exact relative paths, including case. A rename appears as
 
 The script compares UTF-8 and byte-order-marked UTF-16 as text up to 2 MiB per file. It ignores line ending and encoding differences in that text. On very long lines, an ellipsis marks omitted matching text. Larger files and binary uploads use a byte comparison. The text preview budget is 32 MiB in total. Image previews support browser-readable PNG, JPEG, GIF, WebP, BMP, ICO, AVIF and SVG files up to 8 MiB each and 24 MiB in total. Files beyond the preview limits still appear when changed.
 
-**Keep the tab private.** The script sends the page once to a browser on this PC and saves no report. The page contains previewed images and full text for previewed files, including filtered values and possible secrets. Close the tab when finished. Run the script again for a fresh comparison.
+**Keep the tab private.** The script sends the page once to a browser on this PC. The page contains previewed images and full text for previewed files, including filtered values and possible secrets. Download any change report you need before closing the tab. Run the script again for a fresh comparison.
 
 - `-NoOpen` prints a local link for you to open within two minutes.
 - `-WhatIf` compares the folders and returns counts without opening the view.
@@ -142,7 +142,7 @@ The script compares UTF-8 and byte-order-marked UTF-16 as text up to 2 MiB per f
 </details>
 
 <details>
-<summary>Copy One Line From Original to New</summary>
+<summary>Copy One or All Available Lines From Original to New</summary>
 
 Try this on two separate test copies first. Saving changes the file at the **New** path immediately. If an application uses that file, check the setting and the impact before saving.
 
@@ -151,13 +151,24 @@ Try this on two separate test copies first. Saving changes the file at the **New
 ```
 
 1. Choose Original first and New second. Leave PowerShell open. You can also pass `-LeftPath` and `-RightPath`.
-2. Select the right arrow beside a line in a changed text file. A missing line is inserted. A paired line replaces the destination line. The review shows the full source line, including any identifiers hidden in the comparison.
-3. Check the destination path and the insert or replace prompt. Select **Cancel** to leave the file alone or **Back Up and Save** to apply just that line. The list updates after each save.
+2. Select the right arrow beside a line, or **Copy All** when two or more arrows are available. **Copy All** includes every available arrow in the selected file, including those beyond the first page. Lines only in New and differences hidden by the identifier filter stay in place.
+3. Check the destination and review the insertions and replacements. Each copied line includes its full text, including any identifiers on that line. Select **Cancel** to leave the file alone or **Back Up and Save** to apply the selection in one save with one backup. Files drop out of the list when no visible differences remain. **Show Hashes and GUIDs** reveals any remaining identifier differences.
 4. Keep the backup path shown in the page and PowerShell. Select **Finish Editing** when done. Editing closes after 15 minutes without a save request.
 
 Each save creates a separate copy of the previous file under `%LOCALAPPDATA%\Compare-Folder\Backups`. Use `-BackupDirectory 'D:\PrivateBackups'` to select an existing private folder outside both trees on the same drive as New. Backups may contain secrets. To undo a change, check the recorded path and restore the corresponding backup to the original **New** filename. Restoring a whole backup also reverses subsequent edits to that file.
 
 The script rechecks both files before saving and preserves the destination encoding and line endings. It checks XML syntax and duplicate `<add key="...">` entries in `.config` and `.xml` files. These checks cannot tell whether a setting is right for the application. Images, one-sided files and files without text previews remain read-only. The script never copies from New to Original.
+
+</details>
+
+<details>
+<summary>Download a Printable Change Report</summary>
+
+1. After a successful save, select **Change Report** below the file list. The number on the button counts saves. A batch counts as one save.
+2. The default report lists the folders, MSM versions, files, UTC save times, backup paths, actions and line numbers. Tick **Include Before and After Lines** only if you need the full contents of changed lines. These can contain credentials and hidden identifiers.
+3. Select **Download HTML** and keep the file private. Open it in a browser and press **Ctrl+P** to print or save as PDF.
+
+The report covers only saves confirmed in this tab, including files that have dropped out of the comparison. Cancelled and rejected changes are excluded. You can download the report after **Finish Editing**. Closing or refreshing the tab discards the session history.
 
 </details>
 

@@ -2,12 +2,13 @@
 
 <#
 .SYNOPSIS
-Compare two folders side by side. Optionally copy a line from Original to New.
+Compare two folders side by side. Optionally copy lines from Original to New.
 .DESCRIPTION
 Compares relative paths and file contents, including hidden files and subfolders.
 Prompts for missing paths. On Windows, press Enter at a prompt to browse.
 The local link works once. Keep the browser tab open until you finish reviewing.
 The default view is read-only. In merge mode leave PowerShell open until you finish.
+Download the printable Change Report before closing the tab to keep a record of saves.
 Treat the view as sensitive. Filtering does not redact the data sent to the browser.
 .PARAMETER LeftPath
 Original folder. Accepts a literal path.
@@ -16,8 +17,8 @@ New folder. Accepts a literal path.
 .PARAMETER NoOpen
 Print the local link and wait for you to open it on this PC.
 .PARAMETER AllowMerge
-Allow individual lines to be copied from Original to existing text files in New
-after review and confirmation. Each save makes a separate backup.
+Review and copy one or all available lines in the selected existing text file
+from Original to New. Each save makes a separate backup.
 .PARAMETER BackupDirectory
 Existing private folder outside both trees, on the same drive as New.
 Defaults to Compare-Folder\Backups under the user's local application data.
@@ -281,32 +282,57 @@ function Assert-RegularPath {
 }
 
 function Get-LineUpdate {
-    param([string]$Text, [string]$Line, [int]$Index, [string]$Action)
-    # Each real line has a start offset. A final newline does not create an extra editable row.
+    param([string]$Text, [string]$Original, [string]$Plan)
+
+    # Row numbers refer to the two snapshots before the save. Walk the destination
+    # once, keeping untouched spans and their exact terminators, even with mixed EOLs.
+    $sourceLines = $Original.Split([char]10)
+    $sourceCount = $sourceLines.Length
+    if (!$Original.Length -or $Original.EndsWith([string][char]10)) { $sourceCount-- }
     $breaks = [regex]::Matches($Text, '\r\n|\r|\n')
     $count = $breaks.Count
     if ($Text.Length -and $Text -notmatch '[\r\n]\z') { $count++ }
-    if ($Index -lt 0 -or $Index -gt $count -or ($Action -eq 'replace' -and $Index -eq $count)) {
-        throw 'The destination line is no longer available.'
-    }
-    $start = 0
-    if ($Index -gt 0 -and $Index -le $breaks.Count) {
-        $previous = $breaks[$Index - 1]
-        $start = $previous.Index + $previous.Length
-    }
-    $end = $Text.Length
-    $newline = [Environment]::NewLine
-    if ($Index -lt $breaks.Count) {
-        $end = $breaks[$Index].Index
-        $newline = $breaks[$Index].Value
-    } elseif ($breaks.Count) { $newline = $breaks[$breaks.Count - 1].Value }
+    $defaultBreak = [Environment]::NewLine
+    if ($breaks.Count) { $defaultBreak = $breaks[$breaks.Count - 1].Value }
 
-    if ($Action -eq 'replace') {
-        return $Text.Substring(0, $start) + $Line + $Text.Substring($end)
+    $output = [Text.StringBuilder]::new()
+    $cursor = $nextTarget = $changes = 0
+    $lastSource = -1
+    foreach ($edit in $Plan.Split([char]10)) {
+        if ($edit -cnotmatch '\A([0-9]{1,7}),([0-9]{1,7}),([ir])\z') { throw 'Invalid line selection.' }
+        $source = [int]$Matches[1]
+        $target = [int]$Matches[2]
+        $insert = $Matches[3] -eq 'i'
+        if ($source -le $lastSource -or $source -ge $sourceCount -or $target -lt $nextTarget -or
+            $target -gt $count -or (!$insert -and $target -eq $count)) {
+            throw 'Invalid or overlapping lines. Run the comparison again.'
+        }
+        $lastSource = $source
+        $nextTarget = $target
+        $start = 0
+        if ($target -gt $breaks.Count) { $start = $Text.Length }
+        elseif ($target) { $start = $breaks[$target-1].Index + $breaks[$target-1].Length }
+        $null = $output.Append($Text, $cursor, ($start - $cursor))
+        $cursor = $start
+        $line = $sourceLines[$source]
+        if (!$insert) {
+            $cursor = $Text.Length
+            if ($target -lt $breaks.Count) { $cursor = $breaks[$target].Index }
+            if ($Text.Substring($start, ($cursor - $start)).Equals($line)) { throw 'The selected line already matches.' }
+            $null = $output.Append($line)
+            $nextTarget++
+        } elseif ($target -gt $breaks.Count -or !$Text.Length) {
+            if ($Text.Length -or $changes) { $null = $output.Append($defaultBreak) }
+            $null = $output.Append($line)
+        } else {
+            $newline = $defaultBreak
+            if ($target -lt $breaks.Count) { $newline = $breaks[$target].Value }
+            $null = $output.Append($line).Append($newline)
+        }
+        $changes++
     }
-    if (!$Text.Length) { return $Line }
-    if ($Index -gt $breaks.Count) { return $Text + $newline + $Line }
-    return $Text.Insert($start, $Line + $newline)
+    $null = $output.Append($Text, $cursor, ($Text.Length - $cursor))
+    return $output.ToString()
 }
 
 function Assert-ValidXml {
@@ -340,9 +366,9 @@ function Get-CheckedDocument {
     throw 'A file has changed since the comparison. Run the script again before saving.'
 }
 
-function Set-ComparedLine {
+function Set-ComparedLines {
     [CmdletBinding(SupportsShouldProcess)]
-    param([int]$Id, [int]$Revision, [int]$Source, [int]$Target, [ValidateSet('insert','replace')][string]$Action)
+    param([int]$Id, [int]$Revision, [string]$Plan)
 
     # The browser supplies indexes only. Both paths and the unfiltered source text
     # come from the original comparison, never from an HTTP request body.
@@ -355,17 +381,13 @@ function Set-ComparedLine {
     $right = $rightIndex[$entry.Path]
     $from = Get-CheckedDocument $left $state.Left
     $to = Get-CheckedDocument $right $state.Right
-    $sourceLines = $from.Text.Split([char]10)
-    $count = $sourceLines.Length
-    if (!$from.Text.Length -or $from.Text.EndsWith([string][char]10)) { $count-- }
-    if ($Source -lt 0 -or $Source -ge $count) { throw 'Unknown source line.' }
-    $newText = Get-LineUpdate $to.Raw $sourceLines[$Source] $Target $Action
-    if ($newText.Equals($to.Raw)) { throw 'The destination already matches this line.' }
+    $newText = Get-LineUpdate -Text $to.Raw -Original $from.Text -Plan $Plan
+    if ($newText.Equals($to.Raw)) { throw 'The destination already matches the selection.' }
     if ($right.Extension -in '.config','.xml') { Assert-ValidXml $newText }
     if ($to.Encoding.GetByteCount($newText) + $to.Encoding.GetPreamble().Length -gt 2MB) {
         throw 'The updated file would exceed the text preview limit.'
     }
-    if (!$PSCmdlet.ShouldProcess($right.FullName, "Back up and $Action line $($Target + 1)")) {
+    if (!$PSCmdlet.ShouldProcess($right.FullName, 'Back up and apply the reviewed lines')) {
         throw 'Save cancelled.'
     }
 
@@ -396,13 +418,12 @@ function Set-ComparedLine {
     $entry.RightText = $written.Text
     $right.Refresh()
     $entry.RightBytes = $right.Length
-    $entry.Ignored = (Get-FilteredText $entry.LeftText).Equals((Get-FilteredText $entry.RightText))
     Write-Information "Saved $($right.FullName). Backup: $backup" -InformationAction Continue
     return @{
+        savedAt = [DateTime]::UtcNow.ToString('o')
         revision = $state.Revision
         text = $entry.RightText
         bytes = $entry.RightBytes
-        ignored = $entry.Ignored
         backup = $backup
     }
 }
@@ -445,7 +466,11 @@ function Show-ComparisonPage {
                         $request = [Text.Encoding]::ASCII.GetString($buffer, 0, $length)
                     } while ($count -and $length -lt $buffer.Length -and !$request.Contains("`r`n`r`n"))
                 } catch [IO.IOException] { continue }
-                if (!$request.Contains("`r`n`r`n") -or !$request.Contains("`r`nHost: $address`r`n")) { continue }
+                $headerEnd = $request.IndexOf("`r`n`r`n", [StringComparison]::Ordinal)
+                if ($headerEnd -lt 0) { continue }
+                $headerSize = $headerEnd + 4
+                $request = $request.Substring(0, $headerSize)
+                if (!$request.Contains("`r`nHost: $address`r`n")) { continue }
                 $finish = $false
                 if (!$loaded -and $request.StartsWith("GET $route HTTP/1.1`r`n", [StringComparison]::Ordinal)) {
                     $type = 'text/html'
@@ -455,15 +480,29 @@ function Show-ComparisonPage {
                 } elseif ($loaded -and $AllowMerge -and
                     $request.Contains("`r`nOrigin: http://$address`r`n") -and
                     $request.Contains("`r`nX-Folder-Session: $sessionKey`r`n") -and
-                    $request -cmatch "^POST $route/(finish|([0-9]{1,8})/([0-9]{1,8})/([0-9]{1,8})/([0-9]{1,8})/(insert|replace)) HTTP/1\.1\r\n") {
+                    $request -cmatch "^POST $route/(finish|([0-9]{1,8})/([0-9]{1,8})/save) HTTP/1\.1\r\n") {
                     $type = 'application/json'
                     if ($Matches[1] -eq 'finish') {
                         $finish = $true
                         $result = @{ finished = $true }
                     } else {
                         try {
-                            $result = Set-ComparedLine -Id $Matches[2] -Revision $Matches[3] -Source $Matches[4] `
-                                -Target $Matches[5] -Action $Matches[6]
+                            $id = [int]$Matches[2]
+                            $revision = [int]$Matches[3]
+                            # An ASCII edit record contains two indices and an insert or replace flag.
+                            if ($request -notmatch '\r\nContent-Length: ([0-9]{1,8})\r\n') { throw 'Missing edit list.' }
+                            $size = [int]$Matches[1]
+                            $received = $length - $headerSize
+                            if ($size -lt 5 -or $size -gt 40MB -or $received -gt $size) { throw 'Invalid edit list size.' }
+                            $payload = [byte[]]::new($size)
+                            [Array]::Copy($buffer, $headerSize, $payload, 0, $received)
+                            while ($received -lt $size) {
+                                $part = $stream.Read($payload, $received, $size - $received)
+                                if (!$part) { throw 'Incomplete edit list.' }
+                                $received += $part
+                            }
+                            $plan = [Text.Encoding]::ASCII.GetString($payload)
+                            $result = Set-ComparedLines -Id $id -Revision $revision -Plan $plan
                         } catch { $result = @{ error = $_.Exception.Message } }
                     }
                     $body = [Text.Encoding]::UTF8.GetBytes(($result | ConvertTo-Json -Compress))
@@ -637,6 +676,28 @@ aside { border-right:1px solid var(--rule); background:var(--paper) }
 .filters input,.filters select { min-width:0; width:100% }
 .filters select { font-weight:600 }
 #list,#diff { overflow:auto; flex:1 }
+#changes { margin:12px; padding:9px 12px; color:var(--teal); background:transparent; border:1px solid var(--teal);
+  font-weight:600; border-radius:5px }
+#changes:hover:enabled { background:var(--rule) }
+#changes:disabled { opacity:.65 }
+#copyAll { margin-left:auto; white-space:nowrap; font-size:13px; font-weight:600; padding:7px 11px }
+#copyAll,#download { color:white; background:var(--teal); border:1px solid transparent; border-radius:5px }
+#copyAll:hover,#download:hover { background:#005549; color:white }
+.dark #copyAll,.dark #download { color:#0c2026 }
+.dark #copyAll:hover,.dark #download:hover { color:white }
+#export { width:min(520px,90vw) }
+#export label { display:block; font-weight:600; margin-top:18px }
+#export input { vertical-align:middle }
+#export .detail { margin-top:5px; color:var(--muted); font-size:13px }
+#reviewRows { margin:16px 0 8px; overflow:auto; max-height:40vh; border:1px solid var(--rule) }
+#reviewRows table { width:100%; border-collapse:collapse; table-layout:fixed }
+#reviewRows th,#reviewRows td { padding:7px 10px; text-align:left; vertical-align:top; border-bottom:1px solid var(--rule) }
+#reviewRows th { position:sticky; top:0; background:var(--paper); font-size:13px }
+#reviewRows td { font:13px/1.5 var(--font); white-space:pre-wrap }
+#reviewRows th:first-child { width:105px }
+#reviewRows td:first-child { color:var(--muted); font:13px/1.5 "Segoe UI",sans-serif }
+#reviewRows td:last-child { color:var(--teal) }
+#moreReview { margin:8px }
 .file { width:100%; background:transparent; border:0; text-align:left; padding:12px 15px;
   display:flex; align-items:center; gap:10px; border-bottom:1px solid var(--rule) }
 .file[aria-current=true],.file[aria-current=true]:hover { box-shadow:inset 4px 0 var(--teal); background:#d8eee8 }
@@ -752,12 +813,14 @@ html.dark {
       <input id="query" type="search" placeholder="Find a File or Folder" aria-label="Find a File or Folder" autocomplete="off">
     </div>
     <nav id="list" aria-label="Files with differences"></nav>
+    <button id="changes" hidden disabled title="Available after the first successful save">Change Report (0)</button>
   </aside>
   <article>
     <div id="notice" role="status" hidden><button id="dismiss" aria-label="Dismiss notification">Dismiss</button><span></span></div>
     <div class="row toolbar">
       <h2 id="title"></h2>
       <span id="release"></span>
+      <button id="copyAll" hidden></button>
       <div class="nav">
         <span id="position" aria-live="polite"></span>
         <button id="prev" title="Previous file (up arrow)" aria-label="Previous file">&uarr;</button>
@@ -784,16 +847,37 @@ html.dark {
 <dialog id="review" aria-labelledby="question">
   <h2 id="question"></h2>
   <div id="destination" class="path"></div>
-  <h3 id="currentTitle"></h3>
-  <pre id="current"></pre>
-  <h3 id="incomingTitle"></h3>
-  <pre id="incoming"></pre>
-  <p>The entire line will be copied, including any hidden identifiers.</p>
+  <div id="singleReview">
+    <h3 id="currentTitle"></h3>
+    <pre id="current"></pre>
+    <h3 id="incomingTitle"></h3>
+    <pre id="incoming"></pre>
+  </div>
+  <div id="reviewRows" hidden>
+    <table>
+      <thead><tr><th>Change</th><th>Before in New</th><th>After in New</th></tr></thead>
+      <tbody id="reviewBody"></tbody>
+    </table>
+    <button id="moreReview">Show More Changes</button>
+  </div>
+  <p id="scope"></p>
   <p>The previous file will be backed up in <strong id="backupFolder"></strong>.</p>
   <p id="problem" role="alert"></p>
   <div class="row">
     <button id="cancel" autofocus>Cancel</button>
     <button id="save">Back Up and Save</button>
+  </div>
+</dialog>
+<dialog id="export" aria-labelledby="reportHeading">
+  <h2 id="reportHeading">Change Report</h2>
+  <p id="totals"></p>
+  <p>Includes confirmed saves from this tab, file and backup paths, MSM versions and line numbers.</p>
+  <label><input id="includeText" type="checkbox"> Include Before and After Lines</label>
+  <p class="detail">Full lines may contain passwords and hidden identifiers. Keep the report private.</p>
+  <p class="detail">Open the downloaded HTML to print or save as PDF. Download before closing this tab.</p>
+  <div class="row">
+    <button id="closeExport">Cancel</button>
+    <button id="download">Download HTML</button>
   </div>
 </dialog>
 <script type="application/json" id="payload">__COMPARISON__</script>
@@ -827,11 +911,14 @@ const list = el('list'), diff = el('diff');
 let visible = [], selected;
 let editing = Boolean(report.session);
 const review = el('review');
+const saves = [];
+const copyAll = el('copyAll');
 const sessionInfo = el('sessionInfo');
 if (editing) {
+  el('changes').hidden = false;
   el('mode').textContent = 'Original \u2192 New';
   el('finish').hidden = false;
-  sessionInfo.textContent = 'Select \u2192 to review a line. Keep PowerShell open.';
+  sessionInfo.textContent = 'Choose an arrow or Copy All. Keep PowerShell open.';
 }
 function notify(text) {
   el('notice').querySelector('span').textContent = text;
@@ -839,9 +926,10 @@ function notify(text) {
 }
 el('dismiss').onclick = ()=>{ el('notice').hidden = true; };
 
-async function send(action) {
+async function send(action,plan) {
   const response = await fetch(location.pathname+'/'+action,{
-    method:'POST', headers:{'X-Folder-Session':report.session}, redirect:'error', keepalive:true
+    method:'POST', headers:{'X-Folder-Session':report.session}, redirect:'error', keepalive:action==='finish',
+    body:plan?.map(p=>[p.source,p.target,p.insert?'i':'r'].join(',')).join('\n')
   });
   if (!response.ok) throw new Error('No confirmation');
   return response.json();
@@ -851,7 +939,7 @@ function endSession() {
   editing = false;
   el('mode').textContent = 'Read-Only';
   el('finish').hidden = true;
-  sessionInfo.textContent = 'Editing closed. Run the script again to refresh.';
+  sessionInfo.textContent = saves.length ? 'Editing closed. Download the report before closing this tab.' : 'Editing closed. Run the script again to refresh.';
   refresh();
 }
 el('finish').onclick = async ()=>{
@@ -862,11 +950,40 @@ el('finish').onclick = async ()=>{
 };
 window.addEventListener('pagehide',()=>{ if (editing) send('finish').catch(()=>{}); });
 
-function reviewLine(file,source,target,insert,original,updated) {
-  const action = insert ? 'insert' : 'replace';
+function reviewLines(file,plan,original,updated) {
+  const {source,target,insert} = plan[0];
+  const bulk = plan.length>1;
+  let offset=0;
+  const details = plan.map(p=>{
+    const line = p.target+1+offset;
+    if (p.insert) offset++;
+    return {line, source:p.source+1, previous:p.insert ? null : p.target+1,
+            before:p.insert ? null : updated[p.target], after:original[p.source]};
+  });
   const save = el('save'), cancel = el('cancel');
   el('destination').textContent = fullPath(report.right,file);
-  el('question').textContent = (insert ? 'Insert at Line ' : 'Replace Line ')+(target+1)+' in New?';
+  el('question').textContent = bulk ? 'Copy All '+plan.length+' Lines to New?' :
+      (insert ? 'Insert at Line ' : 'Replace Line ')+(target+1)+' in New?';
+  el('singleReview').hidden = bulk;
+  el('reviewRows').hidden = !bulk;
+  el('scope').textContent = bulk ?
+      'One save and one backup for this file. Lines only in New and filtered rows stay unchanged. Each copied line includes its full text.' :
+      'The entire line will be copied, including any hidden identifiers.';
+  el('reviewBody').replaceChildren();
+  let index=0;
+  function nextPreview() {
+    const stop = Math.min(index+100,details.length);
+    while (index<stop) {
+      const detail = details[index++];
+      const row = node('tr','');
+      row.append(node('td','',(detail.previous===null?'Insert':'Replace')+' \u00b7 '+detail.line),
+                 node('td','',detail.before ?? '\u2014'),node('td','',detail.after));
+      el('reviewBody').append(row);
+    }
+    el('moreReview').hidden = index===details.length;
+  }
+  el('moreReview').onclick = nextPreview;
+  if (bulk) nextPreview();
   el('currentTitle').textContent = !insert ? 'New \u00b7 Current Line '+(target+1) :
       target===updated.length ? 'New \u00b7 Append at the End' : 'New \u00b7 Insert Before This Line';
   el('current').textContent = updated[target] ?? '';
@@ -881,7 +998,7 @@ function reviewLine(file,source,target,insert,original,updated) {
   save.onclick = async ()=>{
     save.disabled = cancel.disabled = true;
     try {
-      const result = await send([report.files.indexOf(file),file.revision||0,source,target,action].join('/'));
+      const result = await send([report.files.indexOf(file),file.revision||0,'save'].join('/'),plan);
       if (result.error) {
         el('problem').textContent = result.error;
         cancel.disabled = false;
@@ -890,11 +1007,15 @@ function reviewLine(file,source,target,insert,original,updated) {
       file.revision = result.revision;
       file.RightText = result.text;
       file.RightBytes = result.bytes;
-      file.Ignored = result.ignored;
       file.matched = file.LeftText===file.RightText;
+      file.Ignored = !file.matched && maskIdentifiers(file.LeftText)===maskIdentifiers(file.RightText);
+      saves.push({path:file.Path,at:result.savedAt,backup:result.backup,details});
+      el('changes').disabled = false;
+      el('changes').title = 'Generate a printable report of confirmed saves';
+      el('changes').textContent = 'Change Report ('+saves.length+')';
       review.close();
       notify('Saved '+file.Path+' in New. Backup: '+result.backup);
-      refresh();
+      refresh(visible.indexOf(file));
     } catch {
       review.close();
       endSession();
@@ -902,7 +1023,80 @@ function reviewLine(file,source,target,insert,original,updated) {
     }
   };
   review.showModal();
+  el('reviewRows').scrollTop = 0;
 }
+
+function saveSummary() {
+  const files = new Set(saves.map(s=>s.path)).size;
+  let inserted=0, replaced=0;
+  for (const save of saves) {
+    for (const d of save.details) d.previous===null ? inserted++ : replaced++;
+  }
+  return [files+(files===1?' file':' files'), saves.length+(saves.length===1?' save':' saves'),
+          inserted+' inserted',replaced+' replaced'].join(' \u00b7 ');
+}
+
+el('changes').onclick = ()=>{
+  el('totals').textContent = saveSummary();
+  el('includeText').checked = false;
+  el('export').showModal();
+};
+el('closeExport').onclick = ()=>el('export').close();
+el('download').onclick = ()=>{
+  const includeText = el('includeText').checked;
+  const now = new Date().toISOString();
+  const title = (report.demo ? 'Simulated ' : '')+'Folder Change Report';
+  const formatTime = new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'medium',timeZone:'UTC'});
+  // Build a new script-free document. Never export the comparison payload or session key.
+  const doc = document.implementation.createHTMLDocument(title);
+  doc.documentElement.lang = 'en-GB';
+  const charset = node('meta','');
+  charset.setAttribute('charset','utf-8');
+  doc.head.prepend(charset);
+  const policy = node('meta','');
+  policy.httpEquiv = 'Content-Security-Policy';
+  policy.content = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+  doc.head.append(policy,node('style','',
+    'body{max-width:1050px;margin:36px auto;padding:0 22px;color:#162c34;font:15px/1.5 "Segoe UI",sans-serif;overflow-wrap:anywhere}'+
+    'h1{border-top:5px solid #086856;padding-top:12px;margin-bottom:0}h2{font-size:18px;margin:26px 0 6px}'+
+    'strong{font-size:18px;color:#086856}p{margin:4px 0}small{color:#435b63}table{width:100%;border-collapse:collapse;margin-top:12px;table-layout:fixed}'+
+    'td,th{border:1px solid #becdce;text-align:left;padding:7px;vertical-align:top}th{background:#e7f1ed}td{white-space:pre-wrap}'+
+    'table.full th:nth-child(-n+3){width:12%}table.full td:nth-child(n+4){font:13px/1.45 Consolas,monospace}'+
+    '@media print{body{font-size:10pt;padding:0;margin:0}h2,p,thead{break-after:avoid}tr{break-inside:avoid}table.full td:nth-child(n+4){font-size:9pt}}'));
+  const body = doc.body;
+  body.append(node('h1','',title),node('small','','Generated '+formatTime.format(new Date(now))+' \u00b7 All times in UTC'),
+              node('p','',report.demo ? 'Fictional data. No files were changed.' : 'Confirmed saves in this comparison.'),
+              node('strong','',saveSummary()),
+              node('p','','Original \u00b7 MSM '+report.leftVersion.label+' \u00b7 '+report.left),
+              node('p','','New \u00b7 MSM '+report.rightVersion.label+' \u00b7 '+report.right),
+              node('small','',includeText ? 'Includes full configuration lines. Keep this report private.' : 'File contents omitted.'));
+  for (const [i,save] of saves.entries()) {
+    body.append(node('h2','',(i+1)+'. '+save.path),node('p','','Saved '+formatTime.format(new Date(save.at))),
+                node('p','','Destination: '+fullPath(report.right,{Path:save.path})),
+                node('p','','Backup: '+save.backup));
+    const table = node('table',includeText?'full':'');
+    const header = table.createTHead().insertRow();
+    const labels = ['Action','Original Line','New Line'];
+    if (includeText) labels.push('Before','After');
+    for (const label of labels) header.append(node('th','',label));
+    const rows = table.createTBody();
+    for (const item of save.details) {
+      const row = rows.insertRow();
+      const values = [item.previous===null?'Insert':'Replace',item.source,item.line];
+      if (includeText) values.push(item.before ?? '\u2014',item.after);
+      for (const value of values) row.insertCell().textContent = value;
+    }
+    body.append(table);
+  }
+  const link = node('a','');
+  link.href = URL.createObjectURL(new Blob(['<!doctype html>\n',doc.documentElement.outerHTML],{type:'text/html;charset=utf-8'}));
+  link.download = 'Folder-Changes-'+now.replace(/[:.]/g,'-')+'.html';
+  el('export').append(link);
+  link.click();
+  link.remove();
+  setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+  el('export').close();
+};
 
 function node(tag, cls, value = '') {
   const item = document.createElement(tag);
@@ -917,9 +1111,13 @@ function message(parent, title, details) {
   parent.append(box);
 }
 
+function maskIdentifiers(value) {
+  return value.replace(guid,'\x00').replace(hash,'\x01');
+}
+
 function lines(value,other) {
   if (!value) return [];
-  if (!reveal.checked) value = value.replace(guid,'\x00').replace(hash,'\x01');
+  if (!reveal.checked) value = maskIdentifiers(value);
   if (value.endsWith('\n') && (!other || other.endsWith('\n'))) value = value.slice(0,-1);
   return value.split('\n');
 }
@@ -1049,6 +1247,24 @@ function renderText(file) {
     }
     yield* block(i,j,a.length,b.length);
   }
+  function lineEdit([i,j,,nextLine]) {
+    const target = j===null ? nextLine : j;
+    if (i===null || i>=original.length || target>updated.length || (j!==null && target===updated.length)) return null;
+    return {source:i,target,insert:j===null};
+  }
+  if (editable) {
+    // Use the same row mapping for single and batch saves, including pages not yet displayed.
+    const plan = [];
+    for (const row of changes()) {
+      const edit = lineEdit(row);
+      if (edit) plan.push(edit);
+    }
+    if (plan.length>1) {
+      copyAll.textContent = 'Copy All ('+plan.length+') \u2192';
+      copyAll.hidden = false;
+      copyAll.onclick = ()=>reviewLines(file,plan,original,updated);
+    }
+  }
   const rows = changes(), more = node('button','','Show More Differences');
   more.id = 'more';
   diff.append(more);
@@ -1056,7 +1272,7 @@ function renderText(file) {
   function addPage() {
     const fragment = document.createDocumentFragment();
     for (let k=0; k<250 && !current.done; k++, current=rows.next()) {
-      const [i,j,gap,nextLine] = current.value;
+      const [i,j,gap] = current.value;
       const row = node('div',gap && (k || diff.firstChild!==more) ? 'split gap' : 'split');
       function cell(n) {
         const side = node('div',n===null ? 'cell absent' : 'cell');
@@ -1070,12 +1286,12 @@ function renderText(file) {
         const slot = node('div','action');
         row.insertBefore(slot,row.lastChild);
         // An unpaired source line belongs immediately before the next common line.
-        const target = j===null ? nextLine : j;
-        if (i!==null && i<original.length && (j===null ? target<=updated.length : target<updated.length)) {
+        const edit = lineEdit(current.value);
+        if (edit) {
           const button = node('button','copy','\u2192');
-          button.title = 'Review copying Original line '+(i+1)+' to New line '+(target+1);
+          button.title = 'Review copying Original line '+(i+1)+' to New line '+(edit.target+1);
           button.setAttribute('aria-label',button.title);
-          button.onclick = ()=>reviewLine(file,i,target,j===null,original,updated);
+          button.onclick = ()=>reviewLines(file,[edit],original,updated);
           slot.append(button);
         }
       }
@@ -1127,6 +1343,8 @@ function renderImages(file) {
 
 function show(index, move=false) {
   const file = visible[index];
+  copyAll.hidden = true;
+  copyAll.onclick = null;
   const previous = list.querySelector('[aria-current]');
   if (previous) previous.removeAttribute('aria-current');
   selected = file;
@@ -1165,7 +1383,7 @@ function show(index, move=false) {
   } else renderText(file);
 }
 
-function refresh() {
+function refresh(fallback=0) {
   const available = report.files.filter(f=>!f.matched && (reveal.checked || !f.Ignored));
   const term = query.value.trim().toLowerCase();
   const filter = statusFilter.value;
@@ -1191,7 +1409,8 @@ function refresh() {
   const issues = report.files.filter(f=>f.Status==='Skipped' || f.Status==='Error').length;
   el('summary').textContent = report.total+' paths compared  \u00b7  '+hidden+' filtered by identifier'+
       (issues ? '  \u00b7  '+issues+' skipped or unreadable' : '');
-  show(Math.max(0,visible.indexOf(selected)),true);
+  const index = visible.indexOf(selected);
+  show(index>=0 ? index : Math.max(0,Math.min(fallback,visible.length-1)),true);
 }
 
 function step(direction) {
@@ -1200,9 +1419,9 @@ function step(direction) {
 }
 el('prev').onclick = ()=>step(-1);
 el('next').onclick = ()=>step(1);
-query.oninput = statusFilter.onchange = reveal.onchange = refresh;
+query.oninput = statusFilter.onchange = reveal.onchange = ()=>refresh();
 document.addEventListener('keydown',event=>{
-  if (review.open || event.target.matches('input,select') || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (review.open || el('export').open || event.target.matches('input,select') || event.altKey || event.ctrlKey || event.metaKey) return;
   if (event.key==='ArrowUp' || event.key==='ArrowDown') {
     event.preventDefault();
     step(event.key==='ArrowUp' ? -1 : 1);
