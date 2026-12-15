@@ -292,11 +292,11 @@ Choose one command.
 On supported systems, the script uses two local rules.
 
 - For [CVE-2026-142748](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748), it compares `System.Web.dll` versions against the [.NET Framework update](https://learn.microsoft.com/en-us/dotnet/framework/release-notes/2026/12-08-december-cumulative-update).
-- For [CVE-2026-105519](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-105519), it checks Windows Server builds. On Server 2025, the script distinguishes the [standard IIS fix](https://support.microsoft.com/en-us/servicing/os/windows-server/2026/12/kb5143580-windows-server-2025-security-update) from [Hotpatch](https://support.microsoft.com/en-gb/servicing/os/hotpatch/windows-server-2025/2026/kb5143588-windows-server-2025-security-update).
+- For [CVE-2026-105519](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-105519), it checks Windows Server builds. On Server 2025, the [standard IIS fix](https://support.microsoft.com/en-us/servicing/os/windows-server/2026/12/kb5143580-windows-server-2025-security-update) starts at `26100.34034`. Hotpatch builds [26100.33922 (KB5143588)](https://support.microsoft.com/en-us/servicing/os/hotpatch/windows-server-2025/2026/kb5143588-windows-server-2025-security-update) and [26100.33923 (KB5143994)](https://support.microsoft.com/en-us/servicing/os/hotpatch/windows-server-2025/2026/kb5143994-windows-server-2025-security-update) both include the IIS fix.
 
 Without a matching local rule, the script searches the configured Windows Update source for [CVE tags](https://learn.microsoft.com/en-us/windows/win32/api/wuapi/nf-wuapi-iupdate2-get_cveids). This can take several minutes. Missing tags or an offline check without a local rule give `UNKNOWN`.
 
-A KB link identifies a relevant fix. A newer cumulative update may already include it. Check the product, release and architecture before downloading a package from the Microsoft Update Catalog.
+Only `NOT PATCHED` results show download links. For `PATCHED` and `UNKNOWN`, the report keeps the advisory and any relevant KB numbers, and `-AsObject` returns an empty `Links` array. Check the product, release and architecture before downloading a package from the Microsoft Update Catalog.
 
 </details>
 

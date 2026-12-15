@@ -8,6 +8,7 @@ Checks System.Web.dll versions for CVE-2026-142748 and Windows Server builds
 for CVE-2026-105519 on supported systems. Other checks use CVE tags from the
 configured Windows Update source. The script does not install updates or restart the computer.
 Pending or unverified restart status makes the verdict UNKNOWN.
+Only NOT PATCHED results include download links. Each result includes an advisory.
 .PARAMETER Cve
 One or more CVE identifiers. The default checks both the ASP.NET and IIS fixes.
 .PARAMETER Offline
@@ -54,8 +55,9 @@ function Show-CveResult {
     foreach ($line in $Result.Evidence) { Write-Host $line }
     for ($i = 0; $i -lt $Result.KB.Count; $i++) {
         Write-Host ''
-        Write-Host "Security Update : $($Result.KB[$i])" -ForegroundColor Cyan
-        if ($Result.KB[$i] -eq 'KB5143588') {
+        Write-Host "Related update  : $($Result.KB[$i])" -ForegroundColor Cyan
+        if ($i -ge $Result.Links.Count) { continue }
+        if ($Result.Links[$i] -like 'https://support.microsoft.com/*') {
             Write-Host "Microsoft KB    : $($Result.Links[$i])"
         }
         else {
@@ -92,6 +94,12 @@ $iisFix = @{
     17763 = @(9625, 'KB5143582')
     20348 = @(6019, 'KB5143584')
     26100 = @(34034, 'KB5143580')
+}
+
+# Only confirmed Server 2025 Hotpatch builds that include the IIS fix.
+$iisHotpatch = @{
+    '26100.33922' = 'KB5143588'
+    '26100.33923' = 'KB5143994'
 }
 
 # .NET updates for each build, ordered by 4.7.x or earlier, 4.8, 4.8.1
@@ -158,9 +166,9 @@ foreach ($id in ($Cve | Sort-Object -Unique)) {
             $floor, $kb = $iisFix[$build]
             $kbs = @($kb)
             $evidence += "Installed build $build.$revision | Standard fix $build.$floor"
-            if ($build -eq 26100 -and $revision -eq 33922) {
-                $kbs = @('KB5143588')
-                $evidence = @('Windows Server 2025 Hotpatch 26100.33922')
+            if ($iisHotpatch[$buildText]) {
+                $kbs = @($iisHotpatch[$buildText])
+                $evidence = @("Windows Server 2025 Hotpatch $buildText | IIS fix KB5143588")
                 $status = 'PATCHED'
             }
             elseif ($revision -ge $floor) { $status = 'PATCHED' }
@@ -213,14 +221,18 @@ foreach ($id in ($Cve | Sort-Object -Unique)) {
     }
 
     $kbs = @($kbs | Sort-Object -Unique)
-    $links = @(foreach ($kb in $kbs) {
-        if ($kb -eq 'KB5143588') {
-            'https://support.microsoft.com/en-gb/servicing/os/hotpatch/windows-server-2025/2026/kb5143588-windows-server-2025-security-update'
-        }
-        else {
-            "https://www.catalog.update.microsoft.com/Search.aspx?q=$kb"
-        }
-    })
+    $links = @()
+    if ($status -eq 'NOT PATCHED') {
+        $links = @(foreach ($kb in $kbs) {
+            if ($kb -in $iisHotpatch.Values) {
+                # These Hotpatch updates are available through Windows Update only.
+                "https://support.microsoft.com/en-us/servicing/os/hotpatch/windows-server-2025/2026/$($kb.ToLowerInvariant())-windows-server-2025-security-update"
+            }
+            else {
+                "https://www.catalog.update.microsoft.com/Search.aspx?q=$kb"
+            }
+        })
+    }
     $result = [pscustomobject]@{
         ComputerName = $env:COMPUTERNAME
         Windows = $os.Caption
