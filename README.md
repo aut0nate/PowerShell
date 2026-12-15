@@ -1,59 +1,113 @@
-# PowerShell admin tools
+# PowerShell Tools
 
-Choose a task below and run the linked script from the repository root. Each script takes its own parameters. Use `Get-Help` with a script path to see an example.
+[![PowerShell](https://img.shields.io/badge/%3E__-PowerShell-0078D4?style=for-the-badge&labelColor=012456)](https://learn.microsoft.com/powershell/)
 
-```powershell
-Get-Help ./Files/Get-DirectorySize.ps1 -Examples
-./Files/Get-DirectorySize.ps1 -Path . -Recurse
-```
+## Introduction
+
+PowerShell Tools is a collection of standalone scripts for everyday system administration.
+
+Choose a task below or [try a read-only folder size check](#test-locally). Run each command from the folder containing this README.
+
+## Table of contents
+
+[Requirements](#requirements) · [Test locally](#test-locally) · [Find a tool](#find-a-tool) · [Security notes](#security-notes) · [Older script names](#moving-from-the-older-layout) · [AI-assisted development](#ai-assisted-development) · [Contributions](#contributions)
+
+### Features
+
+- [Windows inventory and maintenance](#windows-inventory-and-maintenance) — inspect a PC or server, change settings and collect diagnostics.
+- [Files and storage](#files-and-storage) — measure folders, find large files and export a file list.
+- [Directory and cloud administration](#directory-and-cloud-administration) — look up Active Directory users and check Azure Batch quotas.
+- [Check Windows CVE patch status](#check-windows-cve-patch-status) — review the evidence for a specific fix.
+- [Network, security and dates](#network-security-and-dates) — time a web request, generate a password or compare two dates.
+
+## Requirements
+
+- **Windows** — use Windows PowerShell 5.1 or PowerShell 7 with the Windows modules your chosen script needs.
+- **macOS and Linux** — use PowerShell 7 for portable tasks such as measuring folders and comparing dates.
+- **Active Directory and Azure** — see the [requirements for each service](#directory-and-cloud-administration).
+
+## Test Locally
+
+1. Open PowerShell in the repository root. Use `Get-Help` with any script path to read its examples.
+
+    ```powershell
+    Get-Help ./Files/Get-DirectorySize.ps1 -Examples
+    ```
+
+2. Measure the `Files` folder, including its subfolders.
+
+    ```powershell
+    ./Files/Get-DirectorySize.ps1 -Path ./Files -Recurse
+    ```
+
+    The result shows the folder path, file and subfolder counts, total bytes and size in MiB. This command leaves the files unchanged.
 
 ## Find a tool
 
+Select a script name to read its source. Expand an example to see the command.
+
 ### Windows inventory and maintenance
 
-| Task | Script | Useful options |
-| --- | --- | --- |
-| Check the OS, boot time, CPU, memory and page files | [Get-SystemInfo](Windows/Get-SystemInfo.ps1) | `-ComputerName server01,server02` |
-| Find fixed or removable drives with little free space | [Get-DiskInventory](Windows/Get-DiskInventory.ps1) | `-DriveType 3` for fixed disks, `2` for removable |
-| Check free physical memory | [Get-MemoryUsage](Windows/Get-MemoryUsage.ps1) | `-WarningBelow 30 -CriticalBelow 10` |
-| List recent Windows hotfixes | [Get-InstalledOSUpdates](Windows/Get-InstalledOSUpdates.ps1) | `-Latest 10` per computer |
-| Identify installed .NET Framework profiles | [Get-DotNetFrameworkVersion](Windows/Get-DotNetFrameworkVersion.ps1) | Local Windows registry |
-| Set one environment variable | [Set-EnvironmentVariable](Windows/Set-EnvironmentVariable.ps1) | `-Name EDITOR -Value code -Scope User -WhatIf` |
-| Collect a Windows diagnostic bundle | [Export-NodeDiagnostics](Diagnostics/Export-NodeDiagnostics.ps1) | `-OutputFolder C:\Reports -MetricsDurationSec 10 -WhatIf` |
+- [Get-SystemInfo](Windows/Get-SystemInfo.ps1) reports the OS, last boot, CPU, memory and page files.
+- [Get-DiskInventory](Windows/Get-DiskInventory.ps1) shows capacity and free space. Use `-DriveType 3` for fixed disks or `2` for removable drives.
+- [Get-MemoryUsage](Windows/Get-MemoryUsage.ps1) flags low memory. Set percentage thresholds with `-WarningBelow 30 -CriticalBelow 10`.
+- [Get-InstalledOSUpdates](Windows/Get-InstalledOSUpdates.ps1) lists hotfixes, newest first. Use `-Latest 10` to limit results per computer.
+- [Get-DotNetFrameworkVersion](Windows/Get-DotNetFrameworkVersion.ps1) lists .NET Framework versions and profiles from the local registry.
+- [Set-EnvironmentVariable](Windows/Set-EnvironmentVariable.ps1) sets one variable for a process, user or machine.
+- [Export-NodeDiagnostics](Diagnostics/Export-NodeDiagnostics.ps1) collects local process, event and performance data in a report and ZIP file.
 
-The first four tools default to the local computer. Remote queries need permission and a working CIM connection. [Windows hotfix inventory](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-quickfixengineering) covers a subset of updates. Check the relevant Microsoft advisory before drawing a conclusion about a CVE.
+The first four scripts default to the local computer. Remote queries need permission and a working CIM connection. For example, `Get-SystemInfo` accepts `-ComputerName server01,server02`.
+
+<details>
+<summary>List the ten most recent hotfixes</summary>
+
+```powershell
+./Windows/Get-InstalledOSUpdates.ps1 -Latest 10 |
+    Format-Table HostName, HotFixID, InstalledOn, Description -AutoSize
+```
+
+The [Windows hotfix inventory](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-quickfixengineering) covers only some updates. If a KB is missing, [check the CVE patch status](#check-windows-cve-patch-status) and review the Microsoft advisory.
+
+</details>
+
+<details>
+<summary>Preview a change to an environment variable</summary>
+
+```powershell
+./Windows/Set-EnvironmentVariable.ps1 -Name EDITOR -Value code -Scope User -WhatIf
+```
+
+The default scope is the current process. On Windows, `User` and `Machine` persist for new processes. Machine-wide changes may require administrator rights.
+
+</details>
+
+<details>
+<summary>Preview a diagnostic report and choose what to collect</summary>
+
+Choose an existing private folder outside the repository. Replace `C:\Reports` with that path.
+
+```powershell
+./Diagnostics/Export-NodeDiagnostics.ps1 -OutputFolder C:\Reports -MetricsDurationSec 10 -WhatIf
+```
+
+- `-WhatIf` previews the operation. A full run creates a new report folder and ZIP file.
+- `-WorkItemsRoot` scans one local folder and records the most recent file write. Keep the report outside that folder. The report lists the largest files only when free space falls below `-LowSpaceGB`.
+- `-IncludeEventMessages` and `-IncludeSystemInfo` add extra detail. Missing performance counters produce a warning.
+
+</details>
+
+[Back to contents](#table-of-contents)
 
 ### Files and storage
 
-| Task | Script | Useful options |
-| --- | --- | --- |
-| Measure folder size and count files and subfolders | [Get-DirectorySize](Files/Get-DirectorySize.ps1) | `-Path . -Recurse` |
-| Find files by size, path or modification date | [Get-FileInventory](Files/Get-FileInventory.ps1) | `-Path . -TopOnly` |
-| Count files by extension | [Get-FileExtensionCount](Files/Get-FileExtensionCount.ps1) | `-Path . -IncludeHidden` |
+- [Get-DirectorySize](Files/Get-DirectorySize.ps1) measures a folder and counts its contents. Add `-Recurse` to include subfolders.
+- [Get-FileInventory](Files/Get-FileInventory.ps1) lists paths, sizes and modification dates.
+- [Get-FileExtensionCount](Files/Get-FileExtensionCount.ps1) counts files by extension.
 
-All three tools accept literal paths. Hidden items are excluded by default. Inventory and extension counts include subfolders unless you pass `-TopOnly`. Sizes use binary units. Use `Bytes` when sorting precisely.
+All three accept literal paths and skip hidden items unless you use `-IncludeHidden`. The inventory and extension tools include subfolders by default. Use `-TopOnly` to limit either to the specified folder.
 
-### Directory and cloud administration
-
-| Task | Script | Requirements |
-| --- | --- | --- |
-| Find a directory account by email | [Get-ADUserInfo](ActiveDirectory/Get-ADUserInfo.ps1) | ActiveDirectory module and directory read access. See [directory queries](ActiveDirectory/README.md). |
-| Report Azure Batch account and VM family quotas | [Get-AzBatchQuota](Azure/Get-AzBatchQuota.ps1) | [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/batch/account) signed in to the chosen subscription. Only Excel export requires ImportExcel. |
-
-### Network, security and dates
-
-| Task | Script | Useful options |
-| --- | --- | --- |
-| Time a single HTTP or HTTPS request | [Measure-WebPageLoadTime](Network/Measure-WebPageLoadTime.ps1) | `-Url https://example.org/ -TimeoutSec 10` |
-| Check Windows fixes for one or more CVEs | [Get-CvePatchStatus](Security/Get-CvePatchStatus.ps1) | `-Cve CVE-2026-142748` or `-Offline`. See [examples](#check-windows-cve-patch-status). |
-| Generate an alphanumeric password | [New-PSPassword](Security/New-PSPassword.ps1) | `-Length 32` returns a read-only SecureString |
-| Calculate an absolute time interval | [Get-DateDifference](Utilities/Get-DateDifference.ps1) | `-Start '01/09/2025 09:00' -End '02/09/2025 10:30'` |
-
-## Everyday commands
-
-Run these in PowerShell. Use PowerShell 7 on macOS or Linux for the portable tools. For Windows administration, use Windows PowerShell 5.1 or PowerShell 7 with the required Windows modules available.
-
-**Find the ten largest files**
+<details>
+<summary>Find the ten largest files</summary>
 
 ```powershell
 ./Files/Get-FileInventory.ps1 -Path . |
@@ -61,81 +115,180 @@ Run these in PowerShell. Use PowerShell 7 on macOS or Linux for the portable too
     Select-Object -First 10 FullName, SizeKiB, LastWriteTime
 ```
 
-**Export a file list without overwriting an existing report**
+Sort by `Bytes` for an exact comparison. `SizeKiB` is rounded for display.
+
+</details>
+
+<details>
+<summary>Export a file list to CSV without overwriting an existing report</summary>
 
 ```powershell
 ./Files/Get-FileInventory.ps1 -Path ./Files |
     Export-Csv -LiteralPath ./Inventory.csv -NoTypeInformation -NoClobber
 ```
 
-**Check the latest hotfixes on this Windows computer**
+If `Inventory.csv` already exists, `-NoClobber` stops the export. Choose a new filename to keep both reports.
+
+</details>
+
+[Back to contents](#table-of-contents)
+
+### Directory and cloud administration
+
+- [Get-ADUserInfo](ActiveDirectory/Get-ADUserInfo.ps1) finds an account by exact email address. You need the ActiveDirectory module and directory read access.
+- [Get-AzBatchQuota](Azure/Get-AzBatchQuota.ps1) reports Azure Batch account and VM family quotas. Sign in to the [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/batch/account) with access to the subscription.
+
+See the [Active Directory guide](ActiveDirectory/README.md) for account status, group membership and export examples.
+
+<details>
+<summary>Look up an Active Directory user by email</summary>
 
 ```powershell
-./Windows/Get-InstalledOSUpdates.ps1 -Latest 10 |
-    Format-Table HostName, HotFixID, InstalledOn, Description -AutoSize
+./ActiveDirectory/Get-ADUserInfo.ps1 -EmailAddress 'alex@example.org'
 ```
 
-**Check Batch quotas for one resource group**
+</details>
+
+<details>
+<summary>Check Batch quotas for one resource group or export them to Excel</summary>
 
 ```powershell
 ./Azure/Get-AzBatchQuota.ps1 -Subscription 'Example subscription' -ResourceGroup 'example-group'
 ```
 
-Pass `-OutputFile ./BatchQuotas.xlsx` for a new workbook. The script passes the subscription to each Azure CLI request. It leaves the active subscription and installed modules alone. With `-WhatIf`, quota queries still run and the workbook is skipped.
+The script passes your subscription to each query and leaves the active subscription unchanged. Add `-OutputFile ./BatchQuotas.xlsx` to create a new workbook. Only the Excel export requires the ImportExcel module.
+
+**With `-WhatIf`, the Azure queries still run.** The script skips writing the workbook.
+
+</details>
+
+[Back to contents](#table-of-contents)
 
 ### Check Windows CVE patch status
 
-Run `Get-CvePatchStatus.ps1` from the repository root on the Windows computer you want to check. Choose one command below. The script is read-only and never installs patches or restarts Windows.
+Run [Get-CvePatchStatus](Security/Get-CvePatchStatus.ps1) on the Windows computer you want to check. It reports one result per vulnerability (CVE) with supporting evidence and a Microsoft advisory. It never installs patches or restarts Windows.
 
 ```powershell
-# Check both default CVEs
 ./Security/Get-CvePatchStatus.ps1
+```
 
+The default check covers `CVE-2026-142748` and `CVE-2026-105519`. **Review any `UNKNOWN` result.** A pending or unverified restart can cause this verdict.
+
+<details>
+<summary>Check one CVE, supply a list or work offline</summary>
+
+Choose one command.
+
+```powershell
 # Check one CVE
 ./Security/Get-CvePatchStatus.ps1 -Cve CVE-2026-142748
 
-# Pass multiple CVEs as a comma-separated list in PowerShell
+# Pass multiple CVEs as a comma-separated list
 ./Security/Get-CvePatchStatus.ps1 -Cve CVE-2026-142748,CVE-2026-105519
 
-# Use only local rules and skip the Windows Update search
+# Use local rules only and skip the Windows Update search
 ./Security/Get-CvePatchStatus.ps1 -Offline
+```
 
-# Show only the results that need attention
+</details>
+
+<details>
+<summary>Show only results that need attention</summary>
+
+```powershell
 ./Security/Get-CvePatchStatus.ps1 -AsObject |
     Where-Object Status -ne 'PATCHED' |
     Select-Object ComputerName, Cve, Status, KB, Evidence
 ```
 
-The default report shows one verdict per CVE, the evidence and a Microsoft advisory. A KB link identifies a relevant fix. A newer cumulative update may already provide it. Check the product, release and architecture before downloading a package from the Microsoft Update Catalog.
+`-AsObject` returns one PowerShell object per distinct CVE. The filter prints nothing when every result is `PATCHED`.
 
-`-AsObject` returns one PowerShell object per distinct CVE. The last example prints nothing if every result is `PATCHED`.
+</details>
+
+<details>
+<summary>Interpret the verdicts and check the evidence</summary>
 
 | Verdict | Meaning |
 | --- | --- |
 | `PATCHED` | The checked files or OS build meet the fix level, or Windows Update reports all matching updates installed. |
 | `NOT PATCHED` | A checked version is below the fix level, or Windows Update reports all matching fixes absent without a conflicting rollup. |
-| `UNKNOWN` | Evidence is incomplete or conflicting, or a restart is pending or unverified. Review the evidence before relying on the result. |
+| `UNKNOWN` | Evidence is incomplete or conflicting, or restart status is pending or unverified. |
 
-The built-in checks compare `System.Web.dll` versions for [CVE-2026-142748](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748) and Windows Server builds for [CVE-2026-105519](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-105519). They distinguish the [.NET Framework update](https://learn.microsoft.com/en-us/dotnet/framework/release-notes/2026/12-08-december-cumulative-update) from the Windows Server 2025 [standard IIS fix](https://support.microsoft.com/en-us/servicing/os/windows-server/2026/12/kb5143580-windows-server-2025-security-update) and [Hotpatch](https://support.microsoft.com/en-gb/servicing/os/hotpatch/windows-server-2025/2026/kb5143588-windows-server-2025-security-update).
+On supported systems, the script uses two local rules.
 
-For other CVEs and systems without a local rule, the script searches the configured Windows Update source for [CVE tags](https://learn.microsoft.com/en-us/windows/win32/api/wuapi/nf-wuapi-iupdate2-get_cveids). This can take several minutes. Coverage depends on that source. Missing tags and offline checks without a local rule return `UNKNOWN`. For more examples, run `Get-Help ./Security/Get-CvePatchStatus.ps1 -Examples`.
+- For [CVE-2026-142748](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748), it compares `System.Web.dll` versions against the [.NET Framework update](https://learn.microsoft.com/en-us/dotnet/framework/release-notes/2026/12-08-december-cumulative-update).
+- For [CVE-2026-105519](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-105519), it checks Windows Server builds. On Server 2025, the script distinguishes the [standard IIS fix](https://support.microsoft.com/en-us/servicing/os/windows-server/2026/12/kb5143580-windows-server-2025-security-update) from [Hotpatch](https://support.microsoft.com/en-gb/servicing/os/hotpatch/windows-server-2025/2026/kb5143588-windows-server-2025-security-update).
 
-## Before changing a system
+Without a matching local rule, the script searches the configured Windows Update source for [CVE tags](https://learn.microsoft.com/en-us/windows/win32/api/wuapi/nf-wuapi-iupdate2-get_cveids). This can take several minutes. Missing tags or an offline check without a local rule give `UNKNOWN`.
 
-- Environment variables default to the current process. Preview changes with `-WhatIf`. Select `User` or `Machine` explicitly for persistent Windows settings. Machine scope can require elevation. Keep passwords out of command history.
-- The diagnostics tool places a new report folder and ZIP under an existing destination. Use a private location outside this checkout. Process names, file paths and event data may identify people or systems. Review the contents before sharing.
-- Provide `-WorkItemsRoot` to scan one local directory. The report records its latest write and lists the largest files only when the volume has less than `-LowSpaceGB` free. Keep the output outside that directory. Use `-IncludeEventMessages` or `-IncludeSystemInfo` only when needed. Missing performance counters produce a warning.
-- Supply only a URL you intend to request. The web timer measures the HTTP response including its body and excludes browser rendering.
+A KB link identifies a relevant fix. A newer cumulative update may already include it. Check the product, release and architecture before downloading a package from the Microsoft Update Catalog.
+
+</details>
+
+[Back to contents](#table-of-contents)
+
+### Network, security and dates
+
+- [Measure-WebPageLoadTime](Network/Measure-WebPageLoadTime.ps1) times an HTTP GET including the response body. It excludes browser rendering.
+- [New-PSPassword](Security/New-PSPassword.ps1) generates an alphanumeric password as a read-only `SecureString`.
+- [Get-DateDifference](Utilities/Get-DateDifference.ps1) returns the absolute interval between UK dates. Omit `-End` to compare with the current local time.
+
+<details>
+<summary>Time a web request, generate a password or compare dates</summary>
+
+Run the command you need. The first sends a real request, so use only a URL you intend to contact.
+
+```powershell
+./Network/Measure-WebPageLoadTime.ps1 -Url https://example.org/ -TimeoutSec 10
+```
+
+```powershell
+$secret = ./Security/New-PSPassword.ps1 -Length 32
+```
+
+```powershell
+./Utilities/Get-DateDifference.ps1 -Start '01/09/2025 09:00' -End '02/09/2025 10:30'
+```
+
+The date example returns 1 day, 1 hour and 30 minutes.
+
+</details>
+
+[Back to contents](#table-of-contents)
+
+## Security Notes
+
+- Preview changes with `-WhatIf` where supported. Check the scope and destination before removing it.
+- Keep passwords out of command history. `New-PSPassword` returns a `SecureString`, so check any scripts that expect plain text.
+- Store diagnostic reports and directory exports outside the repository. Review process names, file paths and event data before sharing them.
 
 ## Moving from the older layout
 
-Use the script path directly. Many older files only defined functions when dot-sourced. Remove old dot-sourcing lines from profiles and scheduled jobs before switching paths.
+<details>
+<summary>Find a replacement for an older script or function</summary>
 
-| Previous entry | Where to look now |
+Older tools often defined functions when you loaded them with a dot and a space. Update profiles and scheduled jobs to call the new scripts directly by path.
+
+| Previous entry | Current tool |
 | --- | --- |
-| Get-DirSize, Get-FileInfo and Get-FileSize | Files. Get-FileInventory combines details and numeric sizes. Pipe to Export-Csv when needed. |
-| Get-SysInfo and WMI Functions | Windows. Get-SystemInfo covers CPU and OS information. Get-DiskInventory covers disk queries. |
-| Test-MemoryUsage and Get-SystemData | Get-MemoryUsage for a quick check or Export-NodeDiagnostics for a report. |
-| AD Commands and Check-ADUserInfo | ActiveDirectory. The command reference is readable separately from the lookup tool. |
-| Azure CLI, Date & Time and Get-WebPageLoadTime | Azure, Utilities and Network respectively. |
-| New-PSPassword | The result is now a SecureString. Check consumers that previously expected plain text. |
+| `Get-DirSize` | [Get-DirectorySize](Files/Get-DirectorySize.ps1) |
+| `Get-FileInfo`, `Get-FileSize` | [Get-FileInventory](Files/Get-FileInventory.ps1) with numeric sizes and optional CSV export |
+| `Get-SysInfo`, WMI Functions | [Get-SystemInfo](Windows/Get-SystemInfo.ps1) and [Get-DiskInventory](Windows/Get-DiskInventory.ps1) |
+| `Test-MemoryUsage`, `Get-SystemData` | [Get-MemoryUsage](Windows/Get-MemoryUsage.ps1) and [Export-NodeDiagnostics](Diagnostics/Export-NodeDiagnostics.ps1) |
+| AD Commands, `Check-ADUserInfo` | [Directory examples](ActiveDirectory/README.md) and [Get-ADUserInfo](ActiveDirectory/Get-ADUserInfo.ps1) |
+| Azure CLI | [Get-AzBatchQuota](Azure/Get-AzBatchQuota.ps1) |
+| Date & Time | [Get-DateDifference](Utilities/Get-DateDifference.ps1) |
+| `Get-WebPageLoadTime` | [Measure-WebPageLoadTime](Network/Measure-WebPageLoadTime.ps1) |
+| `New-PSPassword` | [New-PSPassword](Security/New-PSPassword.ps1) now returns a `SecureString` |
+
+</details>
+
+## AI-Assisted Development
+
+[AGENTS.md](AGENTS.md) explains how coding agents should work on these tools, including compatibility checks and offline testing with synthetic data.
+
+## Contributions
+
+Ideas, fixes and new examples are welcome. Open an issue or submit a pull request with the PowerShell version, operating system and a reproducible example using fictional data.
+
+[Back to contents](#table-of-contents)
