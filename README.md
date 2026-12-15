@@ -16,7 +16,7 @@ Choose a task below or [try a read-only folder size check](#test-locally). Run e
 
 - [Windows inventory and maintenance](#windows-inventory-and-maintenance) — inspect a PC or server, change settings and collect diagnostics.
 - [Files and storage](#files-and-storage) — measure folders, find large files and export a file list.
-- [Directory and cloud administration](#directory-and-cloud-administration) — look up Active Directory users and check Azure Batch quotas.
+- [Directory and cloud administration](#directory-and-cloud-administration) — look up Active Directory users, check Azure Batch quotas and download files from private Windows VMs.
 - [Check Windows CVE patch status](#check-windows-cve-patch-status) — review the evidence for a specific fix.
 - [Network, security and dates](#network-security-and-dates) — time a web request, generate a password or compare two dates.
 
@@ -137,6 +137,7 @@ If `Inventory.csv` already exists, `-NoClobber` stops the export. Choose a new f
 
 - [Get-ADUserInfo](ActiveDirectory/Get-ADUserInfo.ps1) finds an account by exact email address. You need the ActiveDirectory module and directory read access.
 - [Get-AzBatchQuota](Azure/Get-AzBatchQuota.ps1) reports Azure Batch account and VM family quotas. Sign in to the [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/batch/account) with access to the subscription.
+- [Receive-AzVMFile](Azure/Receive-AzVMFile.ps1) downloads a file or zipped folder from an Azure Windows VM. Use the [download and search guide](Azure/README.md) for Azure CLI permissions, storage and examples.
 
 See the [Active Directory guide](ActiveDirectory/README.md) for account status, group membership and export examples.
 
