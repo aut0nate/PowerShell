@@ -7,7 +7,8 @@ Compare two folders side by side. Optionally copy lines from Original to New.
 Compares relative paths and file contents, including hidden files and subfolders.
 Prompts for missing paths. On Windows, press Enter at a prompt to browse.
 The local link works once. Keep the browser tab open until you finish reviewing.
-The default view is read-only. In merge mode leave PowerShell open until you finish.
+By default you can review and copy lines from Original to New. Leave PowerShell
+open until you select Finish Editing. Only Back Up and Save changes a file.
 Ignore File hides a relative path for this comparison. Restore it under Ignored Files.
 Download the printable Change Report before closing the tab to keep a record of saves.
 Treat the view as sensitive. Filtering does not redact the data sent to the browser.
@@ -17,9 +18,11 @@ Original folder. Accepts a literal path.
 New folder. Accepts a literal path.
 .PARAMETER NoOpen
 Print the local link and wait for you to open it on this PC.
+.PARAMETER ReadOnly
+Open a snapshot without copy controls. The script ends once the page loads.
 .PARAMETER AllowMerge
-Review and copy one or all available lines in the selected existing text file
-from Original to New. Each save makes a separate backup.
+Retained for existing commands. Editing is now on by default. Passing
+-AllowMerge:$false has the same effect as -ReadOnly.
 .PARAMETER BackupDirectory
 Existing private folder outside both trees, on the same drive as New.
 Defaults to Compare-Folder\Backups under the user's local application data.
@@ -30,19 +33,26 @@ Return file details without opening a browser. Includes filtered changes marked 
 .EXAMPLE
 .\Files\Compare-Folder.ps1 -LeftPath 'C:\Original' -RightPath 'C:\New'
 .EXAMPLE
-.\Files\Compare-Folder.ps1 -AllowMerge
+.\Files\Compare-Folder.ps1 -ReadOnly
 #>
 [CmdletBinding(SupportsShouldProcess, DefaultParameterSetName='Browser')]
 param(
     [Parameter(Position=0)][string]$LeftPath,
     [Parameter(Position=1)][string]$RightPath,
     [Parameter(ParameterSetName='Browser')][switch]$NoOpen,
+    [Parameter(ParameterSetName='Browser')][switch]$ReadOnly,
     [Parameter(ParameterSetName='Browser')][switch]$AllowMerge,
     [Parameter(ParameterSetName='Browser')][string]$BackupDirectory,
     [Parameter(Mandatory, ParameterSetName='Objects')][switch]$AsObject
 )
 
 $ErrorActionPreference = 'Stop'
+if ($ReadOnly -and $AllowMerge) { throw 'Choose either -ReadOnly or -AllowMerge.' }
+# Honour existing commands that explicitly pass -AllowMerge:$false.
+$mergeEnabled = $PSCmdlet.ParameterSetName -eq 'Browser' -and !$ReadOnly -and
+    (!$PSBoundParameters.ContainsKey('AllowMerge') -or $AllowMerge)
+if ($BackupDirectory -and !$mergeEnabled) { throw 'Remove -BackupDirectory for a read-only comparison.' }
+
 # Share these expressions with the browser. Never apply them to paths.
 $guidPattern = '\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b'
 $hashPattern = '\b(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{56}|[0-9a-f]{64}|[0-9a-f]{96}|[0-9a-f]{128})\b'
@@ -140,7 +150,7 @@ function Get-TextDocument {
     if ($value -match '[\x00-\x08\x0B\x0C\x0E-\x1F]') { return $null }
     # Only the comparison view normalises newlines. Keep the exact original for splicing.
     $stamp = $null
-    if ($AllowMerge) {
+    if ($mergeEnabled) {
         $sha = [Security.Cryptography.SHA256]::Create()
         try { $stamp = [Convert]::ToBase64String($sha.ComputeHash($bytes)) }
         finally { $sha.Dispose() }
@@ -206,7 +216,7 @@ function Compare-FilePair {
                 if ($Left -and $Right) {
                     if ($before.Text.Equals($after.Text)) { return }
                     $file.Ignored = (Get-FilteredText $before.Text).Equals((Get-FilteredText $after.Text))
-                    if ($AllowMerge) {
+                    if ($mergeEnabled) {
                         $editStates.Add($Path, @{ Left = $before.Stamp; Right = $after.Stamp; Revision = 0 })
                     }
                 }
@@ -376,7 +386,7 @@ function Set-ComparedLines {
     if ($Id -lt 0 -or $Id -ge $files.Count) { throw 'Unknown file.' }
     $entry = $files[$Id]
     $state = $editStates[$entry.Path]
-    if (!$AllowMerge -or !$state -or $entry.Status -ne 'Changed' -or $entry.Note -or
+    if (!$mergeEnabled -or !$state -or $entry.Status -ne 'Changed' -or $entry.Note -or
         $state.Revision -ne $Revision) { throw 'This comparison is no longer editable. Run the script again.' }
     $left = $leftIndex[$entry.Path]
     $right = $rightIndex[$entry.Path]
@@ -442,7 +452,7 @@ function Show-ComparisonPage {
         $url = "http://$address$route"
         $loaded = $false
         $timeout = 120
-        if ($AllowMerge) {
+        if ($mergeEnabled) {
             Write-Information 'Keep PowerShell open. Select Finish Editing or press Ctrl+C to stop.' -InformationAction Continue
         }
         Write-Information "Open once on this PC within two minutes: $url" -InformationAction Continue
@@ -476,9 +486,9 @@ function Show-ComparisonPage {
                 if (!$loaded -and $request.StartsWith("GET $route HTTP/1.1`r`n", [StringComparison]::Ordinal)) {
                     $type = 'text/html'
                     $body = [Text.Encoding]::UTF8.GetBytes($Page)
-                    $finish = !$AllowMerge
+                    $finish = !$mergeEnabled
                     $loaded = $true
-                } elseif ($loaded -and $AllowMerge -and
+                } elseif ($loaded -and $mergeEnabled -and
                     $request.Contains("`r`nOrigin: http://$address`r`n") -and
                     $request.Contains("`r`nX-Folder-Session: $sessionKey`r`n") -and
                     $request -cmatch "^POST $route/(finish|([0-9]{1,8})/([0-9]{1,8})/save) HTTP/1\.1\r\n") {
@@ -535,10 +545,9 @@ $original = Get-ComparisonFolder $LeftPath 'Original (left)'
 $updated = Get-ComparisonFolder $RightPath 'New (right)'
 $sessionKey = $null
 $backupRoot = $null
-if ($BackupDirectory -and !$AllowMerge) { throw 'Use -BackupDirectory with -AllowMerge.' }
-if ($AllowMerge) {
+if ($mergeEnabled) {
     if ((Test-InFolder $updated.FullName $original.FullName) -or (Test-InFolder $original.FullName $updated.FullName)) {
-        throw 'Choose two separate, non-overlapping folders for editing.'
+        throw 'Choose two separate, non-overlapping folders for editing or use -ReadOnly to compare them.'
     }
     Assert-RegularPath $original
     Assert-RegularPath $updated
@@ -548,12 +557,12 @@ if ($AllowMerge) {
         $backupRoot = $backupFolder.FullName
     } else {
         $localData = [Environment]::GetFolderPath('LocalApplicationData')
-        if (!$localData) { throw 'Specify a private folder using -BackupDirectory.' }
+        if (!$localData) { throw 'Specify a private folder using -BackupDirectory or use -ReadOnly.' }
         $backupRoot = [IO.Path]::Combine($localData, 'Compare-Folder', 'Backups')
     }
     if ((Test-InFolder $backupRoot $original.FullName) -or (Test-InFolder $backupRoot $updated.FullName) -or
         [IO.Path]::GetPathRoot($backupRoot) -ne [IO.Path]::GetPathRoot($updated.FullName)) {
-        throw 'Use -BackupDirectory with a private folder on the New drive outside both compared folders.'
+        throw 'Use -BackupDirectory with a private folder on the New drive outside both compared folders, or use -ReadOnly without -BackupDirectory.'
     }
     $sessionKey = [guid]::NewGuid().ToString('N')
     $editStates = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
@@ -610,7 +619,7 @@ if ($AsObject) { return }
     NewMSM = $rightVersion.label
 }
 $operation = 'Open a read-only comparison'
-if ($AllowMerge) { $operation = 'Allow reviewed line copies from Original to New with a backup before each save' }
+if ($mergeEnabled) { $operation = 'Allow reviewed line copies from Original to New with a backup before each save' }
 if (!$PSCmdlet.ShouldProcess('Local browser', $operation)) { return }
 
 $data = @{

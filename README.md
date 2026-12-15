@@ -100,7 +100,7 @@ Choose an existing private folder outside the repository. Replace `C:\Reports` w
 
 ### Files and storage
 
-- [Compare-Folder](Files/Compare-Folder.ps1) compares text and images side by side. The default view is read-only. Use `-AllowMerge` to copy lines from Original to New and download a printable change report.
+- [Compare-Folder](Files/Compare-Folder.ps1) compares text and images side by side. Review and copy lines from Original to New, then download a printable change report. Use `-ReadOnly` to view differences without editing.
 - [Get-DirectorySize](Files/Get-DirectorySize.ps1) measures a folder and counts its contents. Add `-Recurse` to include subfolders.
 - [Get-FileInventory](Files/Get-FileInventory.ps1) lists paths, sizes and modification dates.
 - [Get-FileExtensionCount](Files/Get-FileExtensionCount.ps1) counts files by extension.
@@ -111,6 +111,8 @@ All four accept literal paths. The comparison includes hidden files. The other t
 <summary>Compare Two Folders and Review Configuration Changes and Uploads</summary>
 
 Run the script in Windows PowerShell 5.1 or PowerShell 7. Enter the original folder first and the new folder second. In a standard Windows desktop PowerShell session, press Enter at either prompt to choose a folder.
+
+**Editing is available by default.** Leave PowerShell open until you select **Finish Editing**. The arrows and **Copy All** open a review. Files stay unchanged until you select **Back Up and Save**.
 
 ```powershell
 .\Files\Compare-Folder.ps1
@@ -138,6 +140,7 @@ The script compares UTF-8 and byte-order-marked UTF-16 as text up to 2 MiB per f
 
 **Keep the tab private.** The script sends the page once to a browser on this PC. The page contains previewed images and full text for previewed files, including filtered values and possible secrets. Download any change report you need before closing the tab. Run the script again for a fresh comparison.
 
+- `-ReadOnly` opens a snapshot without copy controls. The script ends once the page loads.
 - `-NoOpen` prints a local link for you to open within two minutes.
 - `-WhatIf` compares the folders and returns counts without opening the view.
 - `-AsObject` returns file details without text or a browser. Identifier-only changes have `Ignored` set to `True`.
@@ -150,7 +153,7 @@ The script compares UTF-8 and byte-order-marked UTF-16 as text up to 2 MiB per f
 Try this on two separate test copies first. Saving changes the file at the **New** path immediately. If an application uses that file, check the setting and the impact before saving.
 
 ```powershell
-.\Files\Compare-Folder.ps1 -AllowMerge
+.\Files\Compare-Folder.ps1
 ```
 
 1. Choose Original first and New second. Leave PowerShell open. You can also pass `-LeftPath` and `-RightPath`.
@@ -158,7 +161,9 @@ Try this on two separate test copies first. Saving changes the file at the **New
 3. Check the destination and review the insertions and replacements. Each copied line includes its full text, including any identifiers on that line. Select **Cancel** to leave the file alone or **Back Up and Save** to apply the selection in one save with one backup. Files drop out of the list when no visible differences remain. **Show Hashes and GUIDs** reveals any remaining identifier differences.
 4. Keep the backup path shown in the page and PowerShell. Select **Finish Editing** when done. Editing closes after 15 minutes without a save request.
 
-Each save creates a separate copy of the previous file under `%LOCALAPPDATA%\Compare-Folder\Backups`. Use `-BackupDirectory 'D:\PrivateBackups'` to select an existing private folder outside both trees on the same drive as New. Backups may contain secrets. To undo a change, check the recorded path and restore the corresponding backup to the original **New** filename. Restoring a whole backup also reverses subsequent edits to that file.
+Existing commands with `-AllowMerge` still work. Passing `-AllowMerge:$false` opens the same snapshot as `-ReadOnly`.
+
+Each save creates a separate copy of the previous file under `%LOCALAPPDATA%\Compare-Folder\Backups`. If New is on another drive, use `-BackupDirectory 'D:\PrivateBackups'` to select an existing private folder outside both trees on the same drive as New. Backups may contain secrets. To undo a change, check the recorded path and restore the corresponding backup to the original **New** filename. Restoring a whole backup also reverses subsequent edits to that file.
 
 The script rechecks both files before saving and preserves the destination encoding and line endings. It checks XML syntax and duplicate `<add key="...">` entries in `.config` and `.xml` files. These checks cannot tell whether a setting is right for the application. Images, one-sided files and files without text previews remain read-only. The script never copies from New to Original.
 
