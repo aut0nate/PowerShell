@@ -1,18 +1,25 @@
+<a name="top"></a>
+
 # PowerShell Tools
 
-[![PowerShell](https://img.shields.io/badge/%3E__-PowerShell-0078D4?style=for-the-badge&labelColor=012456)](https://learn.microsoft.com/powershell/)
+[![PowerShell](https://img.shields.io/badge/%3E__-PowerShell-0078D4?style=flat&labelColor=012456)](https://learn.microsoft.com/powershell/)
+![System administration](https://img.shields.io/badge/System%20administration-374B71?style=flat)
 
-## Introduction
+<a name="introduction"></a>
 
 PowerShell Tools is a collection of standalone scripts for everyday system administration.
 
 Choose a task below or [try a read-only folder size check](#test-locally). Run each command from the folder containing this README.
 
-## Table of contents
+<a name="table-of-contents"></a>
 
-[Requirements](#requirements) · [Test locally](#test-locally) · [Find a tool](#find-a-tool) · [Security notes](#security-notes) · [Older script names](#moving-from-the-older-layout) · [AI-assisted development](#ai-assisted-development) · [Contributions](#contributions)
+## Contents
 
-### Features
+[Requirements](#requirements) · [Test Locally](#test-locally) · [Find a Tool](#find-a-tool) · [Security Notes](#security-notes) · [Moving from the Older Layout](#moving-from-the-older-layout) · [AI-Assisted Development](#ai-assisted-development) · [Contributions](#contributions)
+
+<a name="features"></a>
+
+### Browse by Task
 
 - [Windows inventory and maintenance](#windows-inventory-and-maintenance) — inspect a PC or server, change settings and collect diagnostics.
 - [Files and storage](#files-and-storage) — compare folders side by side, measure folders, find large files and export a file list.
@@ -25,6 +32,8 @@ Choose a task below or [try a read-only folder size check](#test-locally). Run e
 - **Windows** — use Windows PowerShell 5.1 or PowerShell 7 with the Windows modules your chosen script needs.
 - **macOS and Linux** — use PowerShell 7 for portable tasks such as measuring folders and comparing dates.
 - **Active Directory and Azure** — see the [requirements for each service](#directory-and-cloud-administration).
+
+[↑ Back to Top](#top) · [Contents](#contents)
 
 ## Test Locally
 
@@ -42,7 +51,9 @@ Choose a task below or [try a read-only folder size check](#test-locally). Run e
 
     The result shows the folder path, file and subfolder counts, total bytes and size in MiB. This command leaves the files unchanged.
 
-## Find a tool
+[↑ Back to Top](#top) · [Contents](#contents)
+
+## Find a Tool
 
 Select a script name to read its source. Expand an example to see the command.
 
@@ -96,7 +107,7 @@ Choose an existing private folder outside the repository. Replace `C:\Reports` w
 
 </details>
 
-[Back to contents](#table-of-contents)
+
 
 ### Files and storage
 
@@ -136,7 +147,11 @@ For MSM folders, the script checks the file version of `bin\MarvalSoftware.Servi
 
 The comparison matches exact relative paths, including case. A rename appears as a removal and an addition. It ignores timestamps and empty folders. Check **Skipped** and **Error** for links and unreadable files.
 
-The script compares UTF-8 and byte-order-marked UTF-16 as text up to 2 MiB per file. It ignores line ending and encoding differences in that text. On very long lines, an ellipsis marks omitted matching text. Larger files and binary uploads use a byte comparison. The text preview budget is 32 MiB in total. Image previews support browser-readable PNG, JPEG, GIF, WebP, BMP, ICO, AVIF and SVG files up to 8 MiB each and 24 MiB in total. Files beyond the preview limits still appear when changed.
+The script compares UTF-8 and byte-order-marked UTF-16 as text up to 2 MiB per file. It ignores line ending and encoding differences in that text. On very long lines, an ellipsis marks omitted matching text.
+
+Larger files and binary uploads use a byte comparison. The text preview budget is 32 MiB in total. Image previews support browser-readable PNG, JPEG, GIF, WebP, BMP, ICO, AVIF and SVG files up to 8 MiB each and 24 MiB in total.
+
+Files beyond the preview limits still appear when changed.
 
 **Keep the tab private.** The script sends the page once to a browser on this PC. The page contains previewed images and full text for previewed files, including filtered values and possible secrets. Download any change report you need before closing the tab. Run the script again for a fresh comparison.
 
@@ -163,7 +178,9 @@ Try this on two separate test copies first. Saving changes the file at the **New
 
 Existing commands with `-AllowMerge` still work. Passing `-AllowMerge:$false` opens the same snapshot as `-ReadOnly`.
 
-Each save creates a separate copy of the previous file under `%LOCALAPPDATA%\Compare-Folder\Backups`. If New is on another drive, use `-BackupDirectory 'D:\PrivateBackups'` to select an existing private folder outside both trees on the same drive as New. Backups may contain secrets. To undo a change, check the recorded path and restore the corresponding backup to the original **New** filename. Restoring a whole backup also reverses subsequent edits to that file.
+Each save creates a separate copy of the previous file under `%LOCALAPPDATA%\Compare-Folder\Backups`. If New is on another drive, use `-BackupDirectory 'D:\PrivateBackups'` to select an existing private folder outside both trees on the same drive as New.
+
+Backups may contain secrets. To undo a change, check the recorded path and restore the corresponding backup to the original **New** filename. Restoring a whole backup also reverses subsequent edits to that file.
 
 The script rechecks both files before saving and preserves the destination encoding and line endings. It checks XML syntax and duplicate `<add key="...">` entries in `.config` and `.xml` files. These checks cannot tell whether a setting is right for the application. Images, one-sided files and files without text previews remain read-only. The script never copies from New to Original.
 
@@ -205,7 +222,7 @@ If `Inventory.csv` already exists, `-NoClobber` stops the export. Choose a new f
 
 </details>
 
-[Back to contents](#table-of-contents)
+
 
 ### Directory and cloud administration
 
@@ -237,7 +254,7 @@ The script passes your subscription to each query and leaves the active subscrip
 
 </details>
 
-[Back to contents](#table-of-contents)
+
 
 ### Check Windows CVE patch status
 
@@ -300,7 +317,7 @@ Only `NOT PATCHED` results show download links. For `PATCHED` and `UNKNOWN`, the
 
 </details>
 
-[Back to contents](#table-of-contents)
+
 
 ### Network, security and dates
 
@@ -329,7 +346,7 @@ The date example returns 1 day, 1 hour and 30 minutes.
 
 </details>
 
-[Back to contents](#table-of-contents)
+[↑ Back to Top](#top) · [Contents](#contents)
 
 ## Security Notes
 
@@ -337,7 +354,9 @@ The date example returns 1 day, 1 hour and 30 minutes.
 - Keep passwords out of command history. `New-PSPassword` returns a `SecureString`, so check any scripts that expect plain text.
 - Store diagnostic reports and directory exports outside the repository. Review process names, file paths and event data before sharing them.
 
-## Moving from the older layout
+[↑ Back to Top](#top) · [Contents](#contents)
+
+## Moving from the Older Layout
 
 <details>
 <summary>Find a replacement for an older script or function</summary>
@@ -358,12 +377,16 @@ Older tools often defined functions when you loaded them with a dot and a space.
 
 </details>
 
+[↑ Back to Top](#top) · [Contents](#contents)
+
 ## AI-Assisted Development
 
 [AGENTS.md](AGENTS.md) explains how coding agents should work on these tools, including compatibility checks and offline testing with synthetic data.
+
+[↑ Back to Top](#top) · [Contents](#contents)
 
 ## Contributions
 
 Ideas, fixes and new examples are welcome. Open an issue or submit a pull request with the PowerShell version, operating system and a reproducible example using fictional data.
 
-[Back to contents](#table-of-contents)
+[↑ Back to Top](#top) · [Contents](#contents)
